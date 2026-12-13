@@ -333,6 +333,32 @@ describe('Dynamic RBAC - real app + PostgreSQL', () => {
     expect((await contexts.resolve(kasir)).permissions).toContain('inventory.goods_receipt.create');
   });
 
+  it('AC-MN-04b: saving a role while a menu is inactive keeps the grants under that menu', async () => {
+    const ciso = await actor(PLATFORM_USER);
+    const menus = app.get(PlatformMenuService);
+    const [perm] = await q(
+      `select id, menu_id from permission where code = 'inventory.goods_receipt.create'`,
+    );
+    const [stockRead] = await q(`select id from permission where code = 'inventory.stock.read'`);
+    const roleId = (await contexts.resolve(kasir)).role!.id;
+    try {
+      await menus.setActive(perm.menu_id, { isActive: false }, ciso);
+      // The matrix (GET /permissions) hides the whole menu, so the client only sends stock.read.
+      await roles.update(
+        roleId,
+        { name: 'Gudang', permissionIds: [stockRead.id] },
+        await actor(owner),
+      );
+    } finally {
+      await menus.setActive(perm.menu_id, { isActive: true }, ciso);
+    }
+    const kept = await q(
+      `select 1 from role_permission where role_id = $1 and permission_id = $2 and deleted_at is null`,
+      [roleId, perm.id],
+    );
+    expect(kept).toHaveLength(1);
+  });
+
   it('AC-RL-06: removing the last access manager is refused (409) and nothing changes', async () => {
     const ciso = await actor(PLATFORM_USER);
     await expect(

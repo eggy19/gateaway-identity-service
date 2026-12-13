@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, In, IsNull, Repository } from 'typeorm';
 import { PermissionEntity } from '../entities/permission.entity';
+import { PlatformMenuEntity } from '../entities/platform-menu.entity';
 import { RolePermissionEntity } from '../entities/role-permission.entity';
 import { RoleEntity } from '../entities/role.entity';
 import { RoleScope } from '../enums/role-scope.enum';
@@ -103,9 +104,9 @@ export class RoleRepository {
 
   /**
    * Full replacement of a role's permission set: removed rows are soft-deleted, new ones
-   * inserted, unchanged rows kept (rows are never updated). Rows of permissions the CISO has
-   * deactivated are kept too: clients cannot send them, and re-activation must restore the grant
-   * (BR-PM-03).
+   * inserted, unchanged rows kept (rows are never updated). Rows hidden from the role matrix are
+   * kept too — a permission the CISO deactivated, or one under a deactivated menu (or parent):
+   * clients cannot see or send them, and re-activation must restore the grant (BR-PM-03).
    */
   async replacePermissions(
     roleId: string,
@@ -115,14 +116,8 @@ export class RoleRepository {
   ): Promise<void> {
     const repo = manager.getRepository(RolePermissionEntity);
     const current = await repo.find({ where: { roleId } });
-    const inactive =
-      current.length === 0
-        ? []
-        : await manager.getRepository(PermissionEntity).find({
-            select: { id: true },
-            where: { id: In(current.map((row) => row.permissionId)), isActive: false },
-          });
-    const wanted = new Set([...permissionIds, ...inactive.map((p) => p.id)]);
+    const hidden = current.length === 0 ? [] : await this.hiddenPermissionIds(current, manager);
+    const wanted = new Set([...permissionIds, ...hidden]);
     const removed = current.filter((row) => !wanted.has(row.permissionId)).map((row) => row.id);
     if (removed.length > 0) {
       await repo.update(
@@ -175,5 +170,28 @@ export class RoleRepository {
         manager,
       );
     }
+  }
+
+  /** Granted permissions a client cannot see in the matrix: inactive, or under an inactive menu chain. */
+  private async hiddenPermissionIds(
+    rows: RolePermissionEntity[],
+    manager: EntityManager,
+  ): Promise<string[]> {
+    const [permissions, menus] = await Promise.all([
+      manager.getRepository(PermissionEntity).find({
+        select: { id: true, isActive: true, menuId: true },
+        where: { id: In(rows.map((row) => row.permissionId)) },
+      }),
+      manager
+        .getRepository(PlatformMenuEntity)
+        .find({ select: { id: true, parentId: true, isActive: true } }),
+    ]);
+    const menuById = new Map(menus.map((menu) => [menu.id, menu]));
+    const menuChainActive = (id: string | null): boolean => {
+      if (!id) return true;
+      const menu = menuById.get(id);
+      return !!menu && menu.isActive && menuChainActive(menu.parentId);
+    };
+    return permissions.filter((p) => !p.isActive || !menuChainActive(p.menuId)).map((p) => p.id);
   }
 }
