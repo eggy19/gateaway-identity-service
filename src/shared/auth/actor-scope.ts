@@ -9,12 +9,14 @@ export const FORBIDDEN_MESSAGE = 'Anda tidak memiliki izin untuk aksi ini';
  */
 export interface ActorScope {
   readonly userId: string;
-  /** Active tenant of the actor; `null` when the actor has no live branch assignment. */
+  /** Tenant of the actor; `null` when the actor has no active tenant membership. */
   readonly tenantId: string | null;
   /** Holds a PLATFORM-scope role (SUPER_ADMIN): not confined to a tenant. */
   readonly isPlatform: boolean;
-  /** Effective role codes in the active branch plus platform roles. */
+  /** Effective role codes (tenant role plus platform roles). */
   readonly roles: readonly string[];
+  /** Effective permissions (anti-escalation checks, Dynamic RBAC BR-RL-08). */
+  readonly permissions: readonly string[];
 }
 
 export function buildActorScope(userId: string, active: ActiveContext): ActorScope {
@@ -23,6 +25,7 @@ export function buildActorScope(userId: string, active: ActiveContext): ActorSco
     tenantId: active.context?.tenantId ?? null,
     isPlatform: active.platformRoles.length > 0,
     roles: active.roles,
+    permissions: active.permissions,
   };
 }
 

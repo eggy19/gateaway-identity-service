@@ -7,6 +7,11 @@ import {
 import { AuthedRequest } from '../auth.types';
 import { Public } from '../decorators/public.decorator';
 import { PermissionExempt, RequirePermission } from '../decorators/require-permission.decorator';
+import {
+  PlatformMenuController,
+  PlatformPermissionController,
+  RoleTemplateController,
+} from '../../../modules/role/controllers/platform.controller';
 import { PermissionGuard } from './permission.guard';
 
 const handler = (name: keyof Sample): (() => void) => Reflect.get(Sample.prototype, name);
@@ -34,6 +39,8 @@ describe('PermissionGuard (BR-D1C-01, AC-D1C-04, AC-D1C-09)', () => {
     platformRoles: [],
     permissions,
     branches: [],
+    role: null,
+    effectiveBranches: [],
   });
 
   const contextFor = (handler: () => void, request: Partial<AuthedRequest>): ExecutionContext =>
@@ -53,7 +60,7 @@ describe('PermissionGuard (BR-D1C-01, AC-D1C-04, AC-D1C-09)', () => {
     const request = { user: { id: 'u1' } } as AuthedRequest;
 
     await expect(guard.canActivate(contextFor(handler('guarded'), request))).resolves.toBe(true);
-    expect(resolve).toHaveBeenCalledWith('u1');
+    expect(resolve).toHaveBeenCalledWith('u1', undefined);
     expect(request.activeContext?.permissions).toEqual(['identity.user.read']);
   });
 
@@ -89,5 +96,51 @@ describe('PermissionGuard (BR-D1C-01, AC-D1C-04, AC-D1C-09)', () => {
   it('ignores non-http contexts', async () => {
     const context = { getType: () => 'rpc' } as unknown as ExecutionContext;
     await expect(guard.canActivate(context)).resolves.toBe(true);
+  });
+});
+
+describe('AC-MN-05: /platform/* is closed to tenant users', () => {
+  const tenantOwner = [
+    'identity.user.read',
+    'identity.role.create',
+    'identity.role.update',
+    'identity.user_role.assign',
+    'identity.audit_log.read',
+    'inventory.item.read',
+  ];
+  const controllers = [
+    PlatformMenuController,
+    PlatformPermissionController,
+    RoleTemplateController,
+  ];
+  const handlers = controllers.flatMap((c) =>
+    Object.getOwnPropertyNames(c.prototype)
+      .filter((n) => n !== 'constructor')
+      .map((n) => ({ c, h: Reflect.get(c.prototype, n) as () => void })),
+  );
+
+  it('every platform handler is 403 for a user holding only tenant permissions', async () => {
+    const resolve = jest.fn().mockResolvedValue({
+      context: null,
+      roles: ['OWNER'],
+      platformRoles: [],
+      permissions: tenantOwner,
+      branches: [],
+      role: null,
+      effectiveBranches: [],
+    });
+    const guard = new PermissionGuard(new Reflector(), {
+      resolve,
+    } as unknown as ActiveContextService);
+    expect(handlers.length).toBeGreaterThan(10);
+    for (const { c, h } of handlers) {
+      const ctx = {
+        getType: () => 'http',
+        getHandler: () => h,
+        getClass: () => c,
+        switchToHttp: () => ({ getRequest: () => ({ user: { id: 'u1' } }) }),
+      } as unknown as ExecutionContext;
+      await expect(guard.canActivate(ctx)).rejects.toBeInstanceOf(ForbiddenException);
+    }
   });
 });

@@ -1,7 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { EntityManager, IsNull, Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { UserEntity } from '../../../shared/auth/entities/user.entity';
+import { TenantUserEntity } from '../../user/entities/tenant-user.entity';
+import { TenantUserStatus } from '../../user/enums/tenant-user-status.enum';
 import { UserStatus } from '../../user/enums/user-status.enum';
 import { PermissionEntity } from '../entities/permission.entity';
 import { RolePermissionEntity } from '../entities/role-permission.entity';
@@ -12,18 +14,25 @@ import { RoleStatus } from '../enums/role-status.enum';
 
 /** One (role, permission) pair granted to a user; `permissionCode` is null for a role without permissions. */
 export interface EffectiveGrantRow {
+  readonly roleId: string;
   readonly roleCode: string;
+  readonly roleName: string;
   readonly roleScope: RoleScope;
   readonly permissionCode: string | null;
 }
 
 interface RawGrantRow {
+  role_id: string;
   role_code: string;
+  role_name: string;
   role_scope: RoleScope;
   permission_code: string | null;
 }
 
-/** Data access for {@link UserRoleEntity} (RBAC read side used by the active-context resolver). */
+/** Permissions that make a user an access manager (Dynamic RBAC BR-RL-06). */
+export const ACCESS_MANAGER_PERMISSIONS = ['identity.role.update', 'identity.user_role.assign'];
+
+/** Data access for {@link UserRoleEntity} (Dynamic RBAC spec §7.5: one live tenant role per user). */
 @Injectable()
 export class UserRoleRepository {
   constructor(
@@ -43,165 +52,135 @@ export class UserRoleRepository {
     return this.scoped(manager).save(entity);
   }
 
-  /** Id of a live system role (`tenant_id IS NULL`) by code, or `null` when not seeded. */
-  async findSystemRoleId(code: string, manager?: EntityManager): Promise<string | null> {
-    const role = await (manager ?? this.repository.manager).getRepository(RoleEntity).findOne({
-      where: { code, tenantId: IsNull() },
-      select: { id: true },
-    });
-    return role?.id ?? null;
-  }
-
-  /** Which of `codes` the user holds through a live assignment of a live role (any branch). */
-  async findHeldRoleCodes(
+  /** The user's live tenant assignment with its role (soft-deleted roles included), or `null`. */
+  findLiveTenantAssignment(
     userId: string,
-    codes: string[],
-    manager?: EntityManager,
-  ): Promise<string[]> {
-    const rows = await this.scoped(manager)
-      .createQueryBuilder('ur')
-      .select('DISTINCT r.code', 'role_code')
-      .innerJoin(RoleEntity, 'r', 'r.id = ur.roleId AND r.deletedAt IS NULL')
-      .where('ur.userId = :userId', { userId })
-      .andWhere('ur.deletedAt IS NULL')
-      .andWhere('r.code IN (:...codes)', { codes })
-      .getRawMany<{ role_code: string }>();
-    return rows.map((row) => row.role_code);
-  }
-
-  /** Tenants in which the user holds a live `OWNER` assignment. */
-  async findOwnerTenantIds(userId: string, manager?: EntityManager): Promise<string[]> {
-    const rows = await this.scoped(manager)
-      .createQueryBuilder('ur')
-      .select('DISTINCT ur.tenantId', 'tenant_id')
-      .innerJoin(RoleEntity, 'r', 'r.id = ur.roleId AND r.deletedAt IS NULL AND r.code = :owner', {
-        owner: 'OWNER',
-      })
-      .where('ur.userId = :userId', { userId })
-      .andWhere('ur.deletedAt IS NULL')
-      .andWhere('ur.tenantId IS NOT NULL')
-      .getRawMany<{ tenant_id: string }>();
-    return rows.map((row) => row.tenant_id);
-  }
-
-  /** Number of users other than `excludeUserId` with an `active` status and a live `OWNER` in the tenant. */
-  async countOtherActiveOwners(
     tenantId: string,
-    excludeUserId: string,
     manager?: EntityManager,
-  ): Promise<number> {
-    const row = await this.scoped(manager)
-      .createQueryBuilder('ur')
-      .select('COUNT(DISTINCT ur.userId)', 'count')
-      .innerJoin(RoleEntity, 'r', 'r.id = ur.roleId AND r.deletedAt IS NULL AND r.code = :owner', {
-        owner: 'OWNER',
-      })
-      .innerJoin(UserEntity, 'u', 'u.id = ur.userId AND u.status = :active', {
-        active: UserStatus.Active,
-      })
-      .where('ur.tenantId = :tenantId', { tenantId })
-      .andWhere('ur.userId <> :excludeUserId', { excludeUserId })
-      .andWhere('ur.deletedAt IS NULL')
-      .getRawOne<{ count: string }>();
-    return Number(row?.count ?? 0);
-  }
-
-  /**
-   * Assignments of a user with their role, newest first (§8.4). Revoked rows are included only
-   * when `includeRevoked`; `tenantId` limits the result to one tenant (BR-D1D-11).
-   */
-  findByUser(
-    userId: string,
-    options: { includeRevoked: boolean; tenantId?: string },
-  ): Promise<UserRoleEntity[]> {
-    return this.repository.find({
-      where: { userId, ...(options.tenantId ? { tenantId: options.tenantId } : {}) },
-      relations: { role: true },
-      withDeleted: options.includeRevoked,
-      order: { createdAt: 'DESC' },
-    });
-  }
-
-  /**
-   * A live (not revoked) assignment with its role, or `null`. The role is loaded even when it
-   * was soft-deleted, so a live assignment of a deleted role can still be revoked.
-   */
-  findLiveById(id: string, manager?: EntityManager): Promise<UserRoleEntity | null> {
+  ): Promise<UserRoleEntity | null> {
     return this.scoped(manager)
       .createQueryBuilder('ur')
       .withDeleted()
       .innerJoinAndSelect('ur.role', 'r')
-      .where('ur.id = :id', { id })
+      .where('ur.userId = :userId', { userId })
+      .andWhere('ur.tenantId = :tenantId', { tenantId })
       .andWhere('ur.deletedAt IS NULL')
       .getOne();
   }
 
-  /** Whether the user already holds a live assignment of the role at the branch (BR-D1D-04). */
-  existsLive(
+  /** Change role = soft delete the live tenant row(s) + insert a new one (rows are never updated). */
+  async softDeleteTenantAssignments(
     userId: string,
-    roleId: string,
-    branchId: string | null,
+    tenantId: string,
+    actorId: string,
+    manager: EntityManager,
+  ): Promise<void> {
+    await this.scoped(manager)
+      .createQueryBuilder()
+      .update()
+      .set({ deletedAt: () => 'now()', deletedBy: actorId, updatedBy: actorId })
+      .where('user_id = :userId AND tenant_id = :tenantId AND deleted_at IS NULL', {
+        userId,
+        tenantId,
+      })
+      .execute();
+  }
+
+  async holdsPlatformRole(userId: string): Promise<boolean> {
+    return this.repository
+      .createQueryBuilder('ur')
+      .innerJoin(RoleEntity, 'r', 'r.id = ur.roleId AND r.deletedAt IS NULL AND r.scope = :scope', {
+        scope: RoleScope.Platform,
+      })
+      .where('ur.userId = :userId AND ur.deletedAt IS NULL', { userId })
+      .getExists();
+  }
+
+  /** Users with an active account + active membership holding the role (BR-RL-05). */
+  async countActiveHolders(roleId: string, manager?: EntityManager): Promise<number> {
+    const counts = await this.countActiveHoldersByRole([roleId], manager);
+    return counts.get(roleId) ?? 0;
+  }
+
+  async countActiveHoldersByRole(
+    roleIds: string[],
     manager?: EntityManager,
-  ): Promise<boolean> {
-    return this.scoped(manager).exists({
-      where: { userId, roleId, branchId: branchId ?? IsNull() },
-    });
+  ): Promise<Map<string, number>> {
+    if (roleIds.length === 0) return new Map();
+    const rows = await this.activeHolders(manager)
+      .select('ur.roleId', 'role_id')
+      .addSelect('COUNT(DISTINCT ur.userId)', 'count')
+      .andWhere('ur.roleId IN (:...roleIds)', { roleIds })
+      .groupBy('ur.roleId')
+      .getRawMany<{ role_id: string; count: string }>();
+    return new Map(rows.map((row) => [row.role_id, Number(row.count)]));
   }
 
   /**
-   * Live `OWNER` assignments in the tenant, other than `excludeAssignmentId`, whose user has
-   * status `active` (BR-D1D-03, KP-32 option b). Counted per assignment, so an OWNER who also
-   * holds OWNER in another branch still counts after one of the two is revoked.
+   * Active users of the tenant whose active role holds every {@link ACCESS_MANAGER_PERMISSIONS}
+   * as an active permission (BR-RL-06). Called inside the changing transaction, after the change.
    */
-  async countOtherActiveOwnerAssignments(
-    tenantId: string,
-    excludeAssignmentId: string,
-    manager?: EntityManager,
-  ): Promise<number> {
-    const row = await this.scoped(manager)
-      .createQueryBuilder('ur')
-      .select('COUNT(ur.id)', 'count')
-      .innerJoin(RoleEntity, 'r', 'r.id = ur.roleId AND r.deletedAt IS NULL AND r.code = :owner', {
-        owner: 'OWNER',
+  async countAccessManagers(tenantId: string, manager: EntityManager): Promise<number> {
+    const row = await this.activeHolders(manager)
+      .select('COUNT(DISTINCT ur.userId)', 'count')
+      .innerJoin(
+        RoleEntity,
+        'r',
+        'r.id = ur.roleId AND r.deletedAt IS NULL AND r.status = :roleActive',
+        {
+          roleActive: RoleStatus.Active,
+        },
+      )
+      .andWhere('ur.tenantId = :tenantId', { tenantId })
+      .andWhere(
+        (qb) =>
+          `(${qb
+            .subQuery()
+            .select('COUNT(DISTINCT p.code)')
+            .from(RolePermissionEntity, 'rp')
+            .innerJoin(
+              PermissionEntity,
+              'p',
+              'p.id = rp.permissionId AND p.deletedAt IS NULL AND p.isActive = true',
+            )
+            .where('rp.roleId = r.id AND rp.deletedAt IS NULL')
+            .andWhere('p.code IN (:...managerCodes)')
+            .getQuery()}) = :managerCount`,
+      )
+      .setParameters({
+        managerCodes: ACCESS_MANAGER_PERMISSIONS,
+        managerCount: ACCESS_MANAGER_PERMISSIONS.length,
       })
-      .innerJoin(UserEntity, 'u', 'u.id = ur.userId AND u.status = :active', {
-        active: UserStatus.Active,
-      })
-      .where('ur.tenantId = :tenantId', { tenantId })
-      .andWhere('ur.id <> :excludeAssignmentId', { excludeAssignmentId })
-      .andWhere('ur.deletedAt IS NULL')
       .getRawOne<{ count: string }>();
     return Number(row?.count ?? 0);
   }
 
-  /**
-   * Revoke = soft delete only (BR-D1A-09): sets `deleted_at/by` and `updated_by`; no other column
-   * changes. Returns the number of rows revoked (0 when it was already revoked).
-   */
-  async softRevoke(id: string, actorId: string, manager?: EntityManager): Promise<number> {
-    const result = await this.scoped(manager)
-      .createQueryBuilder()
-      .update()
-      .set({ deletedAt: () => 'now()', deletedBy: actorId, updatedBy: actorId })
-      .where('id = :id AND deleted_at IS NULL', { id })
-      .execute();
-    return result.affected ?? 0;
+  private activeHolders(manager?: EntityManager) {
+    return this.scoped(manager)
+      .createQueryBuilder('ur')
+      .innerJoin(UserEntity, 'u', 'u.id = ur.userId AND u.status = :userActive', {
+        userActive: UserStatus.Active,
+      })
+      .innerJoin(
+        TenantUserEntity,
+        'tu',
+        'tu.userId = ur.userId AND tu.tenantId = ur.tenantId AND tu.deletedAt IS NULL AND tu.status = :memberActive',
+        { memberActive: TenantUserStatus.Active },
+      )
+      .where('ur.deletedAt IS NULL');
   }
 
   /**
-   * Effective grants of a user in the given active tenant/branch (BR-D1B-10): only live
-   * `user_role`, active live `role`, live `role_permission`/`permission`, and scope-consistent
-   * rows (BRANCH role -> same tenant+branch; PLATFORM role -> NULL tenant and branch).
-   * Uses `idx_user_role_user_branch` (user_id prefix).
+   * Effective grants (BR-RT-01): the live tenant role of `tenantId` (pass `null` when the user
+   * has no active membership) plus PLATFORM roles. Only active live roles and active live
+   * permissions count.
    */
-  async findEffectiveGrants(
-    userId: string,
-    tenantId: string | null,
-    branchId: string | null,
-  ): Promise<EffectiveGrantRow[]> {
+  async findEffectiveGrants(userId: string, tenantId: string | null): Promise<EffectiveGrantRow[]> {
     const rows = await this.repository
       .createQueryBuilder('ur')
-      .select('r.code', 'role_code')
+      .select('r.id', 'role_id')
+      .addSelect('r.code', 'role_code')
+      .addSelect('r.name', 'role_name')
       .addSelect('r.scope', 'role_scope')
       .addSelect('p.code', 'permission_code')
       .innerJoin(
@@ -213,23 +192,24 @@ export class UserRoleRepository {
         },
       )
       .leftJoin(RolePermissionEntity, 'rp', 'rp.roleId = r.id AND rp.deletedAt IS NULL')
-      .leftJoin(PermissionEntity, 'p', 'p.id = rp.permissionId AND p.deletedAt IS NULL')
+      .leftJoin(
+        PermissionEntity,
+        'p',
+        'p.id = rp.permissionId AND p.deletedAt IS NULL AND p.isActive = true',
+      )
       .where('ur.userId = :userId', { userId })
       .andWhere('ur.deletedAt IS NULL')
       .andWhere(
-        '((r.scope = :branchScope AND ur.branchId = :branchId AND ur.tenantId = :tenantId)' +
-          ' OR (r.scope = :platformScope AND ur.tenantId IS NULL AND ur.branchId IS NULL))',
-        {
-          branchScope: RoleScope.Branch,
-          platformScope: RoleScope.Platform,
-          branchId,
-          tenantId,
-        },
+        '((r.scope = :tenantScope AND ur.tenantId = :tenantId AND r.tenantId = :tenantId)' +
+          ' OR (r.scope = :platformScope AND ur.tenantId IS NULL))',
+        { tenantScope: RoleScope.Tenant, platformScope: RoleScope.Platform, tenantId },
       )
       .getRawMany<RawGrantRow>();
 
     return rows.map((row) => ({
+      roleId: row.role_id,
       roleCode: row.role_code,
+      roleName: row.role_name,
       roleScope: row.role_scope,
       permissionCode: row.permission_code,
     }));

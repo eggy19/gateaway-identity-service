@@ -1,53 +1,24 @@
-import {
-  BadRequestException,
-  ConflictException,
-  ForbiddenException,
-  NotFoundException,
-} from '@nestjs/common';
+import { ConflictException, NotFoundException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import type { ActorScope } from '../../../shared/auth/actor-scope';
 import type { AuthInstance } from '../../../shared/auth/better-auth';
 import { BranchService } from '../../branch/services/branch.service';
 import { TenantService } from '../../tenant/services/tenant.service';
-import { UserBranchEntity } from '../entities/user-branch.entity';
 import { UserSecurityEntity } from '../entities/user-security.entity';
+import { TenantUserRepository } from '../repositories/tenant-user.repository';
 import { UserRepository } from '../repositories/user.repository';
 import { UserBranchRepository } from '../repositories/user-branch.repository';
 import { UserSecurityRepository } from '../repositories/user-security.repository';
 import { UserSecurityService } from './user-security.service';
 import { UserService } from './user.service';
 
-describe('UserService', () => {
+describe('UserService.create', () => {
   let signUpEmail: jest.Mock;
-  let userRepository: jest.Mocked<Pick<UserRepository, 'existsByEmail' | 'findById'>>;
-  let userSecurityRepository: jest.Mocked<Pick<UserSecurityRepository, 'create' | 'save'>>;
-  let userBranchRepository: jest.Mocked<Pick<UserBranchRepository, 'create' | 'save'>>;
-  let userSecurityService: jest.Mocked<Pick<UserSecurityService, 'isLocked'>>;
-  let tenantService: jest.Mocked<Pick<TenantService, 'findActiveByIdOrThrow'>>;
-  let branchService: jest.Mocked<Pick<BranchService, 'findActiveByIdOrThrow'>>;
-  let dataSource: jest.Mocked<Pick<DataSource, 'transaction' | 'query'>>;
+  let userRepository: { existsByEmail: jest.Mock; findById: jest.Mock };
+  let userSecurityRepository: { create: jest.Mock; save: jest.Mock };
+  let dataSource: { transaction: jest.Mock; query: jest.Mock };
   let service: UserService;
-
-  const platformActor: ActorScope = {
-    userId: 'actor-1',
-    tenantId: 'tenant-1',
-    isPlatform: true,
-    roles: ['SUPER_ADMIN'],
-  };
-  const adminA: ActorScope = {
-    userId: 'actor-2',
-    tenantId: 'tenant-1',
-    isPlatform: false,
-    roles: ['ADMIN'],
-  };
-
-  const dto = {
-    email: 'a@b.com',
-    password: 'password123',
-    name: 'Alice',
-    tenantId: 'tenant-1',
-    branchId: 'branch-1',
-  };
+  const input = { email: 'a@b.com', password: 'password123', name: 'Alice' };
 
   beforeEach(() => {
     signUpEmail = jest.fn().mockResolvedValue({ user: { id: 'user-1' } });
@@ -56,190 +27,148 @@ describe('UserService', () => {
       findById: jest.fn().mockResolvedValue({ id: 'user-1' }),
     };
     userSecurityRepository = {
-      create: jest.fn((d: Partial<UserSecurityEntity>) => d as UserSecurityEntity),
+      create: jest.fn((d: Partial<UserSecurityEntity>) => d),
       save: jest.fn(),
-    };
-    userBranchRepository = {
-      create: jest.fn((d: Partial<UserBranchEntity>) => d as UserBranchEntity),
-      save: jest.fn(),
-    };
-    userSecurityService = { isLocked: jest.fn().mockReturnValue(false) };
-    tenantService = { findActiveByIdOrThrow: jest.fn().mockResolvedValue({ id: 'tenant-1' }) };
-    branchService = {
-      findActiveByIdOrThrow: jest.fn().mockResolvedValue({ id: 'branch-1', tenantId: 'tenant-1' }),
     };
     dataSource = {
-      transaction: jest.fn((cb: (m: unknown) => unknown) => cb({})),
+      transaction: jest.fn((cb: (m: unknown) => unknown) => cb({ tx: true })),
       query: jest.fn(),
-    } as unknown as jest.Mocked<Pick<DataSource, 'transaction' | 'query'>>;
-
+    };
     service = new UserService(
       { api: { signUpEmail } } as unknown as AuthInstance,
       userRepository as unknown as UserRepository,
       userSecurityRepository as unknown as UserSecurityRepository,
-      userBranchRepository as unknown as UserBranchRepository,
-      userSecurityService as unknown as UserSecurityService,
-      tenantService as unknown as TenantService,
-      branchService as unknown as BranchService,
+      {} as UserBranchRepository,
+      {} as TenantUserRepository,
+      {} as UserSecurityService,
+      {} as TenantService,
+      {} as BranchService,
       dataSource as unknown as DataSource,
     );
   });
 
   it('rejects a duplicate email before creating an auth user', async () => {
     userRepository.existsByEmail.mockResolvedValue(true);
-
-    await expect(service.create(dto, platformActor)).rejects.toBeInstanceOf(ConflictException);
-    expect(signUpEmail).not.toHaveBeenCalled();
-  });
-
-  it('rejects a non-platform actor creating a user in another tenant with 403 (AC-D1C-03)', async () => {
-    await expect(service.create({ ...dto, tenantId: 'tenant-B' }, adminA)).rejects.toBeInstanceOf(
-      ForbiddenException,
+    await expect(service.create(input, 'actor', jest.fn())).rejects.toBeInstanceOf(
+      ConflictException,
     );
     expect(signUpEmail).not.toHaveBeenCalled();
-    expect(tenantService.findActiveByIdOrThrow).not.toHaveBeenCalled();
   });
 
-  it('lets a non-platform actor create a user in their own tenant', async () => {
-    const result = await service.create(dto, adminA);
+  it('writes user_security and the caller access writes in one transaction', async () => {
+    const writeAccess = jest.fn();
+    const result = await service.create(input, 'actor', writeAccess);
 
     expect(result.id).toBe('user-1');
-    expect(userBranchRepository.create).toHaveBeenCalledWith(
-      expect.objectContaining({ createdBy: 'actor-2' }),
+    expect(userSecurityRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 'user-1', createdBy: 'actor' }),
+      { tx: true },
     );
+    expect(writeAccess).toHaveBeenCalledWith('user-1', { tx: true });
   });
 
-  it('rejects when the branch does not belong to the tenant', async () => {
-    branchService.findActiveByIdOrThrow.mockResolvedValue({
-      id: 'branch-1',
-      tenantId: 'other-tenant',
-    } as never);
-
-    await expect(service.create(dto, platformActor)).rejects.toBeInstanceOf(BadRequestException);
-    expect(signUpEmail).not.toHaveBeenCalled();
-  });
-
-  it('creates the auth user, security row and branch assignment', async () => {
-    const result = await service.create(dto, platformActor);
-
-    expect(signUpEmail).toHaveBeenCalledTimes(1);
-    expect(userSecurityRepository.save).toHaveBeenCalledTimes(1);
-    expect(userBranchRepository.save).toHaveBeenCalledTimes(1);
-    expect(result.id).toBe('user-1');
-  });
-
-  it('rolls back the auth user when the transaction fails', async () => {
-    dataSource.transaction.mockRejectedValueOnce(new Error('db failure'));
-
-    await expect(service.create(dto, platformActor)).rejects.toThrow('db failure');
+  it('rolls back the auth user when the access writes fail', async () => {
+    const writeAccess = jest.fn().mockRejectedValue(new Error('db failure'));
+    await expect(service.create(input, 'actor', writeAccess)).rejects.toThrow('db failure');
     expect(dataSource.query).toHaveBeenCalledWith('DELETE FROM "user" WHERE id = $1', ['user-1']);
   });
 });
 
-describe('UserService tenant scope (BR-D1C-02/05)', () => {
-  const platform: ActorScope = { userId: 'sa', tenantId: 'tA', isPlatform: true, roles: [] };
-  const adminA: ActorScope = { userId: 'adm', tenantId: 'tA', isPlatform: false, roles: ['ADMIN'] };
-  const user = (id: string) => ({ id, name: id, email: `${id}@x.test` });
-  const branchA = { id: 'bA', tenantId: 'tA' };
-  const assignment = (userId: string, branchId: string, isPrimary = true) => ({
-    userId,
-    branchId,
-    isPrimary,
-  });
-
-  let userRepository: { findAll: jest.Mock; findById: jest.Mock };
-  let userBranchRepository: {
-    findAll: jest.Mock;
-    findByUser: jest.Mock;
-    findByBranchIds: jest.Mock;
+describe('UserService tenant scope (membership based, Dynamic RBAC BR-BR-01)', () => {
+  const platform: ActorScope = {
+    userId: 'sa',
+    tenantId: null,
+    isPlatform: true,
+    roles: [],
+    permissions: [],
   };
-  let branchService: { findAllInScope: jest.Mock; findByIdOrThrow: jest.Mock };
-  let tenantService: { findAllInScope: jest.Mock; findAll: jest.Mock };
+  const adminA: ActorScope = {
+    userId: 'adm',
+    tenantId: 'tA',
+    isPlatform: false,
+    roles: ['ADMIN'],
+    permissions: [],
+  };
+  const user = (id: string) => ({ id, name: id, email: `${id}@x.test` });
+  const member = (userId: string, tenantId: string) => ({ userId, tenantId });
+  const members = [member('uA', 'tA'), member('uOwner', 'tA'), member('uB', 'tB')];
+
+  let tenantUserRepository: { findByUser: jest.Mock; findByTenant: jest.Mock; findAll: jest.Mock };
   let service: UserService;
 
   beforeEach(() => {
-    userRepository = {
-      findAll: jest.fn().mockResolvedValue([user('uA'), user('uB'), user('uNone')]),
-      findById: jest.fn((id: string) => Promise.resolve(user(id))),
-    };
-    userBranchRepository = {
-      findAll: jest
-        .fn()
-        .mockResolvedValue([
-          assignment('uA', 'bA'),
-          assignment('uB', 'bB'),
-          assignment('uMulti', 'bB'),
-        ]),
+    tenantUserRepository = {
       findByUser: jest.fn((id: string) =>
-        Promise.resolve(id === 'uA' ? [assignment('uA', 'bA')] : [assignment(id, 'bB')]),
+        Promise.resolve(members.find((m) => m.userId === id) ?? null),
       ),
-      findByBranchIds: jest.fn().mockResolvedValue([assignment('uA', 'bA')]),
-    };
-    branchService = {
-      findAllInScope: jest.fn().mockResolvedValue([branchA]),
-      findByIdOrThrow: jest.fn((id: string) =>
-        Promise.resolve({ id, tenantId: id === 'bA' ? 'tA' : 'tB' }),
+      findByTenant: jest.fn((t: string) =>
+        Promise.resolve(members.filter((m) => m.tenantId === t)),
       ),
-    };
-    tenantService = {
-      findAllInScope: jest.fn().mockResolvedValue([]),
-      findAll: jest.fn().mockResolvedValue([]),
+      findAll: jest.fn().mockResolvedValue(members),
     };
     service = new UserService(
       {} as unknown as AuthInstance,
-      userRepository as unknown as UserRepository,
+      {
+        findAll: jest.fn().mockResolvedValue(['uA', 'uOwner', 'uB', 'uNone'].map(user)),
+        findById: jest.fn((id: string) => Promise.resolve(user(id))),
+      } as unknown as UserRepository,
       {
         findAll: jest.fn().mockResolvedValue([]),
         findByUserId: jest.fn().mockResolvedValue(null),
       } as unknown as UserSecurityRepository,
-      userBranchRepository as unknown as UserBranchRepository,
+      {
+        // uOwner is ALL_BRANCHES: no scope rows.
+        findAll: jest.fn().mockResolvedValue([{ userId: 'uA', branchId: 'bA', tenantId: 'tA' }]),
+        findByUser: jest.fn().mockResolvedValue([]),
+      } as unknown as UserBranchRepository,
+      tenantUserRepository as unknown as TenantUserRepository,
       { isLocked: jest.fn().mockReturnValue(false) } as unknown as UserSecurityService,
-      tenantService as unknown as TenantService,
-      branchService as unknown as BranchService,
+      {
+        findAllInScope: jest.fn().mockResolvedValue([{ id: 'tA' }]),
+        findAll: jest.fn().mockResolvedValue([]),
+      } as unknown as TenantService,
+      {
+        findAllInScope: jest.fn().mockResolvedValue([{ id: 'bA', tenantId: 'tA' }]),
+      } as unknown as BranchService,
       {} as unknown as DataSource,
     );
   });
 
-  it('lists only users with a user_branch in the actor tenant (AC-D1C-01)', async () => {
+  it('lists the members of the actor tenant, including ALL_BRANCHES members without scope rows', async () => {
     const result = await service.findAllWithContext(adminA);
-
-    expect(branchService.findAllInScope).toHaveBeenCalledWith(adminA);
-    expect(result.map((item) => item.user.id)).toEqual(['uA']);
-    expect(result[0].primaryBranch).toEqual(branchA);
+    expect(result.map((item) => item.user.id)).toEqual(['uA', 'uOwner']);
+    expect(result[0].primaryBranch).toEqual({ id: 'bA', tenantId: 'tA' });
+    expect(result[1].primaryBranch).toBeNull();
+    expect(result[1].tenant).toEqual({ id: 'tA' });
   });
 
   it('lists every user for the platform actor', async () => {
-    branchService.findAllInScope.mockResolvedValue([branchA, { id: 'bB', tenantId: 'tB' }]);
-
     const result = await service.findAllWithContext(platform);
-
-    expect(result.map((item) => item.user.id)).toEqual(['uA', 'uB', 'uNone']);
+    expect(result).toHaveLength(4);
   });
 
-  it('findByIdInScopeOrThrow returns an in-scope user', async () => {
-    await expect(service.findByIdInScopeOrThrow('uA', adminA)).resolves.toMatchObject({ id: 'uA' });
-  });
-
-  it('findByIdInScopeOrThrow reports a user of another tenant as 404 (AC-D1C-02)', async () => {
+  it('reports a user of another tenant as 404', async () => {
+    await expect(service.findByIdInScopeOrThrow('uOwner', adminA)).resolves.toMatchObject({
+      id: 'uOwner',
+    });
     await expect(service.findByIdInScopeOrThrow('uB', adminA)).rejects.toBeInstanceOf(
       NotFoundException,
     );
-  });
-
-  it('findByIdInScopeOrThrow lets the platform see any existing user', async () => {
     await expect(service.findByIdInScopeOrThrow('uB', platform)).resolves.toMatchObject({
       id: 'uB',
     });
-    expect(userBranchRepository.findByUser).not.toHaveBeenCalled();
   });
 
-  it('findDetail 404s for a user of another tenant', async () => {
-    await expect(service.findDetail('uB', adminA)).rejects.toBeInstanceOf(NotFoundException);
-  });
-
-  it('findUserIdsInScope is null for the platform and the tenant users otherwise', async () => {
+  it('findUserIdsInScope is null for the platform and the tenant members otherwise', async () => {
     await expect(service.findUserIdsInScope(platform)).resolves.toBeNull();
-    await expect(service.findUserIdsInScope(adminA)).resolves.toEqual(['uA']);
-    expect(userBranchRepository.findByBranchIds).toHaveBeenCalledWith(['bA']);
+    await expect(service.findUserIdsInScope(adminA)).resolves.toEqual(['uA', 'uOwner']);
+  });
+
+  it('login context = membership tenant, branch null for ALL_BRANCHES', async () => {
+    await expect(service.getPrimaryBranchContext('uOwner')).resolves.toEqual({
+      tenantId: 'tA',
+      branchId: null,
+    });
+    await expect(service.getPrimaryBranchContext('uNone')).resolves.toBeNull();
   });
 });

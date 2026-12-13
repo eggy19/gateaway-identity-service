@@ -1,6 +1,32 @@
-import { IsEmail, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
+import {
+  ArrayUnique,
+  IsArray,
+  IsEmail,
+  IsEnum,
+  IsOptional,
+  IsString,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
+import { IsUuidLike } from '../../../shared/validators/is-uuid-like.decorator';
+import { BranchAccessType } from '../enums/branch-access-type.enum';
 
-export class CreateUserDto {
+/** Role + permanent branch scope of a tenant member (Dynamic RBAC §8.1.3, BR-BR-03). */
+export class UserAccessDto {
+  @IsUuidLike()
+  roleId!: string;
+
+  @IsEnum(BranchAccessType)
+  branchAccessType!: BranchAccessType;
+
+  @IsArray()
+  @ArrayUnique()
+  @IsUuidLike({ each: true })
+  branchIds!: string[];
+}
+
+/** `POST /users`: user + membership + role + scope in one go. */
+export class CreateUserDto extends UserAccessDto {
   @IsEmail()
   @MaxLength(255)
   email!: string;
@@ -15,9 +41,8 @@ export class CreateUserDto {
   @MaxLength(150)
   name!: string;
 
-  @IsUUID()
-  tenantId!: string;
-
-  @IsUUID()
-  branchId!: string;
+  /** Platform accounts only; tenant actors always create in their own tenant. */
+  @IsOptional()
+  @IsUuidLike()
+  tenantId?: string;
 }

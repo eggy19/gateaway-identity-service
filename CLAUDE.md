@@ -38,7 +38,9 @@ npm run migration:generate -- src/database/migrations/<Name>
 npm run migration:run
 ```
 
-Catatan `migration:generate`: index ekspresi `uq_role_tenant_code`, `uq_user_role_user_role_branch`, CHECK `chk_user_role_tenant_branch`, unique `uq_branch_id_tenant_id` (tabel `branch`) dan FK komposit `fk_user_role_branch_tenant` hanya ada di migration (tidak bisa dideklarasikan di entity). Hasil generate yang mengusulkan drop objek itu harus dibuang.
+Catatan `migration:generate`: objek berikut hanya ada di migration (tidak bisa dideklarasikan di entity). Hasil generate yang mengusulkan drop atau ubah objek itu harus dibuang.
+- Sebelum Dynamic RBAC: index ekspresi `uq_role_tenant_code`, `uq_user_role_user_role_branch`, unique `uq_branch_id_tenant_id` (tabel `branch`), FK komposit `fk_user_role_branch_tenant`.
+- Dynamic RBAC (migration `1750000000006`/`007`): `uq_user_branch_user_branch` (sekarang partial `where deleted_at is null`), `uq_role_tenant_name`, `uq_role_id_tenant`, CHECK `chk_role_scope` / `chk_role_scope_tenant`, `uq_tenant_user_user`, `uq_user_role_user_tenant`, CHECK `chk_user_role_no_branch`, FK `fk_user_branch_branch_tenant`, FK komposit `fk_user_role_role_tenant` (NOT VALID). CHECK `chk_user_role_tenant_branch` di-drop oleh `007`.
 
 Perubahan pada claim JWT, header yang diteruskan, atau daftar route proxy adalah
 perubahan **kontrak lintas service** — update juga `gateway-service-communication.md`

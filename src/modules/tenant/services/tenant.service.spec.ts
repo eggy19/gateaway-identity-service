@@ -58,8 +58,14 @@ describe('TenantService', () => {
   });
 
   describe('tenant scope (BR-D1C-02/03/05)', () => {
-    const platform = { userId: 'sa', tenantId: 'tA', isPlatform: true, roles: [] };
-    const owner = { userId: 'own', tenantId: 'tA', isPlatform: false, roles: ['OWNER'] };
+    const platform = { userId: 'sa', tenantId: 'tA', isPlatform: true, roles: [], permissions: [] };
+    const owner = {
+      userId: 'own',
+      tenantId: 'tA',
+      isPlatform: false,
+      roles: ['OWNER'],
+      permissions: [],
+    };
 
     it('non-platform actor lists only their own tenant (AC-D1C-06)', async () => {
       const tenantA = { id: 'tA' } as TenantEntity;

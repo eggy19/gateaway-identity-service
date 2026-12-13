@@ -40,6 +40,15 @@ export class UserBranchRepository {
     return this.repository.find();
   }
 
+  /** Scope rows are never updated: removal = soft delete. */
+  async softDelete(ids: string[], actorId: string, manager: EntityManager): Promise<void> {
+    if (ids.length === 0) return;
+    await this.scoped(manager).update(
+      { id: In(ids) },
+      { deletedAt: new Date(), deletedBy: actorId, updatedBy: actorId },
+    );
+  }
+
   existsByUserAndBranch(userId: string, branchId: string): Promise<boolean> {
     return this.repository.existsBy({ userId, branchId });
   }

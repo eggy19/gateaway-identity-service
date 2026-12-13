@@ -3,17 +3,15 @@ import { BaseEntity } from '../../../common/entities/base.entity';
 import { RoleEntity } from './role.entity';
 
 /**
- * Role assignment of a user, per branch (BR-D1A-05..09).
- * - Role scope BRANCH: `tenantId` and `branchId` required.
- * - Role scope PLATFORM: both NULL (DB CHECK `(tenant_id IS NULL) = (branch_id IS NULL)`;
- *   scope vs. columns is validated in the service layer).
- * - Rows are never updated: revoke = soft delete, re-assign = new row.
+ * Role assignment of a user (Dynamic RBAC spec §7.5).
+ * - TENANT role: `tenantId` required, `branchId` NULL (roles are tenant-wide, BR-RL-01).
+ * - PLATFORM role: `tenantId` NULL.
+ * - `branchId` is only set on historical (soft-deleted) per-branch rows; CHECK `chk_user_role_no_branch`
+ *   allows it only on deleted rows.
+ * - Rows are never updated: change role = soft delete + new row.
  *
- * The partial unique index `uq_user_role_user_role_branch`
- * (`user_id, role_id, COALESCE(branch_id, nil-uuid) WHERE deleted_at IS NULL`)
- * and the CHECK constraint exist in the migration only, as do the composite FK
- * `fk_user_role_branch_tenant (branch_id, tenant_id) -> branch(id, tenant_id)` and the
- * `fk_user_role_user` ON DELETE RESTRICT (T-16a).
+ * Migration-only objects: partial unique `uq_user_role_user_tenant` (one live tenant role per user,
+ * AS-3), composite FK `fk_user_role_role_tenant (role_id, tenant_id) -> role(id, tenant_id)`.
  */
 @Entity('user_role')
 @Index('idx_user_role_user_branch', ['userId', 'branchId'])

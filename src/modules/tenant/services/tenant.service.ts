@@ -26,9 +26,14 @@ export class TenantService {
 
   /**
    * Create Tenant flow (Business Flow §4): check duplicate code, create the
-   * tenant, then create its default branch — all in a single transaction.
+   * tenant, then create its default branch — all in a single transaction. `afterCreate` joins
+   * the same transaction (role templates are copied there, Dynamic RBAC BR-TPL-02).
    */
-  async create(dto: CreateTenantDto, actorId: string): Promise<TenantEntity> {
+  async create(
+    dto: CreateTenantDto,
+    actorId: string,
+    afterCreate?: (tenant: TenantEntity, manager: EntityManager) => Promise<void>,
+  ): Promise<TenantEntity> {
     return this.dataSource.transaction(async (manager) => {
       if (await this.tenantRepository.existsByCode(dto.code, manager)) {
         throw new ConflictException(`Tenant code "${dto.code}" already exists`);
@@ -46,6 +51,7 @@ export class TenantService {
       );
 
       await this.branchService.createDefaultBranch(tenant, actorId, manager);
+      await afterCreate?.(tenant, manager);
       return tenant;
     });
   }

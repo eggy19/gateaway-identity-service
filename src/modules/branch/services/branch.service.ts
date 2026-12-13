@@ -1,5 +1,6 @@
 import {
   ConflictException,
+  ForbiddenException,
   forwardRef,
   Inject,
   Injectable,
@@ -7,7 +8,7 @@ import {
 } from '@nestjs/common';
 import { BadRequestException } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
-import { ActorScope, canAccessTenant } from '../../../shared/auth/actor-scope';
+import { ActorScope, canAccessTenant, FORBIDDEN_MESSAGE } from '../../../shared/auth/actor-scope';
 import { TenantEntity } from '../../tenant/entities/tenant.entity';
 import { TenantService } from '../../tenant/services/tenant.service';
 import { CreateBranchDto } from '../dto/create-branch.dto';
@@ -52,6 +53,17 @@ export class BranchService {
       }),
       manager,
     );
+  }
+
+  /**
+   * `POST /branches`: a non-platform actor may only create branches in their own tenant.
+   * ALL_BRANCHES members see the new branch automatically (Dynamic RBAC BR-BR-06).
+   */
+  createInScope(dto: CreateBranchDto, actor: ActorScope): Promise<BranchEntity> {
+    if (!canAccessTenant(actor, dto.tenantId)) {
+      throw new ForbiddenException(FORBIDDEN_MESSAGE);
+    }
+    return this.create(dto, actor.userId);
   }
 
   /**

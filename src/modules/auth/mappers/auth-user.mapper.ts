@@ -1,5 +1,6 @@
 import { UserEntity } from '../../../shared/auth/entities/user.entity';
 import type { ActiveContext } from '../../role/services/active-context.service';
+import type { UserMenu } from '../../role/utils/menu-tree';
 import { UserMapper } from '../../user/mappers/user.mapper';
 import { AuthUserResponseDto } from '../dto/auth-user-response.dto';
 
@@ -7,15 +8,21 @@ import { AuthUserResponseDto } from '../dto/auth-user-response.dto';
 export class AuthUserMapper {
   static toResponse(
     entity: UserEntity,
-    branchIds: string[],
     active: ActiveContext,
+    menus: UserMenu[],
   ): AuthUserResponseDto {
     return {
-      ...UserMapper.toResponse(entity, branchIds),
+      ...UserMapper.toResponse(
+        entity,
+        active.effectiveBranches.map((branch) => branch.id),
+      ),
       context: active.context,
       roles: active.roles,
       permissions: active.permissions,
       branches: active.branches,
+      role: active.role,
+      effectiveBranches: active.effectiveBranches,
+      menus,
     };
   }
 }

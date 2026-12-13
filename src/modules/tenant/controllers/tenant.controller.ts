@@ -9,11 +9,16 @@ import { CreateTenantDto } from '../dto/create-tenant.dto';
 import { TenantResponseDto } from '../dto/tenant-response.dto';
 import { UpdateTenantDto } from '../dto/update-tenant.dto';
 import { TenantMapper } from '../mappers/tenant.mapper';
+import { RoleTemplateService } from '../../role/services/role-template.service';
 import { TenantService } from '../services/tenant.service';
 
+/** Hosted by `IdentityAdminModule`: tenant creation also copies role templates (BR-TPL-02). */
 @Controller('tenants')
 export class TenantController {
-  constructor(private readonly tenantService: TenantService) {}
+  constructor(
+    private readonly tenantService: TenantService,
+    private readonly roleTemplateService: RoleTemplateService,
+  ) {}
 
   @Get()
   @RequirePermission('identity.tenant.read')
@@ -39,7 +44,9 @@ export class TenantController {
     @Body() dto: CreateTenantDto,
     @CurrentUser() user: SessionUser,
   ): Promise<TenantResponseDto> {
-    const tenant = await this.tenantService.create(dto, user.id);
+    const tenant = await this.tenantService.create(dto, user.id, (created, manager) =>
+      this.roleTemplateService.copyToTenant(created.id, user.id, manager),
+    );
     return TenantMapper.toResponse(tenant);
   }
 

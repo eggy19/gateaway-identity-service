@@ -7,6 +7,7 @@ import {
   HttpStatus,
   Param,
   Post,
+  Put,
   Req,
   Res,
 } from '@nestjs/common';
@@ -20,9 +21,15 @@ import { PermissionExempt } from '../../../shared/auth/decorators/require-permis
 import { ResponseMessage } from '../../../shared/decorators/response-message.decorator';
 import type { SessionInfo, SessionUser } from '../../../shared/auth/auth.types';
 import { UserEntity } from '../../../shared/auth/entities/user.entity';
+import { ActiveBranchService } from '../../role/services/active-branch.service';
 import { ActiveContextService } from '../../role/services/active-context.service';
+import { PlatformMenuService } from '../../role/services/platform-menu.service';
 import { UserService } from '../../user/services/user.service';
-import { AuthUserResponseDto } from '../dto/auth-user-response.dto';
+import {
+  AuthBranchesResponseDto,
+  AuthUserResponseDto,
+  SwitchActiveBranchDto,
+} from '../dto/auth-user-response.dto';
 import { LoginDto } from '../dto/login.dto';
 import { AuthUserMapper } from '../mappers/auth-user.mapper';
 import { SessionResponseDto } from '../dto/session-response.dto';
@@ -43,6 +50,8 @@ export class AuthController {
     private readonly authService: AuthService,
     private readonly userService: UserService,
     private readonly activeContextService: ActiveContextService,
+    private readonly activeBranchService: ActiveBranchService,
+    private readonly platformMenuService: PlatformMenuService,
   ) {}
 
   @Public()
@@ -70,9 +79,43 @@ export class AuthController {
   }
 
   @Get('me')
-  async me(@CurrentUser() user: SessionUser): Promise<AuthUserResponseDto> {
+  async me(
+    @CurrentUser() user: SessionUser,
+    @CurrentSession() session: SessionInfo,
+  ): Promise<AuthUserResponseDto> {
     const entity = await this.userService.findByIdOrThrow(user.id);
-    return this.toAuthResponse(entity);
+    return this.toAuthResponse(entity, session.id);
+  }
+
+  /** Effective branches + the session's active branch (Dynamic RBAC §8.1.4). */
+  @Get('branches')
+  async branches(
+    @CurrentUser() user: SessionUser,
+    @CurrentSession() session: SessionInfo,
+  ): Promise<AuthBranchesResponseDto> {
+    const active = await this.activeContextService.resolve(user.id, session.id);
+    return {
+      branches: active.effectiveBranches.map((branch) => ({ ...branch, isActive: true })),
+      activeBranchId: active.context?.branchId ?? null,
+    };
+  }
+
+  /** BR-AB-05: applies from the next request, no re-login. */
+  @Put('active-branch')
+  @ResponseMessage('Active branch switched')
+  async switchActiveBranch(
+    @Body() dto: SwitchActiveBranchDto,
+    @CurrentUser() user: SessionUser,
+    @CurrentSession() session: SessionInfo,
+    @Req() req: Request & { requestId?: string },
+  ): Promise<Pick<AuthUserResponseDto, 'context'>> {
+    const active = await this.activeBranchService.switch(
+      user.id,
+      session.id,
+      dto.branchId,
+      req.requestId ?? null,
+    );
+    return { context: active.context };
   }
 
   @Get('session')
@@ -100,11 +143,13 @@ export class AuthController {
     return { revoked: true };
   }
 
-  private async toAuthResponse(user: UserEntity): Promise<AuthUserResponseDto> {
-    const [branchIds, active] = await Promise.all([
-      this.userService.findBranchIds(user.id),
-      this.activeContextService.resolve(user.id),
-    ]);
-    return AuthUserMapper.toResponse(user, branchIds, active);
+  /** `sessionId` is unknown right after login: a fresh session has no stored branch choice yet. */
+  private async toAuthResponse(user: UserEntity, sessionId?: string): Promise<AuthUserResponseDto> {
+    const active = await this.activeContextService.resolve(user.id, sessionId);
+    const menus = await this.platformMenuService.findUserMenus(
+      active.permissions,
+      active.platformRoles.length > 0,
+    );
+    return AuthUserMapper.toResponse(user, active, menus);
   }
 }

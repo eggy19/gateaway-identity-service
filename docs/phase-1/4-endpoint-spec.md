@@ -46,6 +46,8 @@ Endpoint:
 * POST /auth/login
 * POST /auth/logout
 * GET /auth/me
+* GET /auth/branches
+* PUT /auth/active-branch
 * GET /auth/session
 * DELETE /auth/session/{sessionId}
 
@@ -80,41 +82,76 @@ Fungsi:
 
 ---
 
-# Role & Assignment API (Phase 2, T-22)
+# Role, Akses User & Menu API (Dynamic RBAC)
 
-Sumber aturan: `dokumentasi/billing/prasyarat-kasir-spec.md` §5.8 (BR-D1D-01..13), §8.4, §9.8.
-Semua response memakai envelope standar (`{ success, message, data }`). Peran dan permission hanya
-bisa dibaca lewat API; tidak ada `POST/PUT/PATCH/DELETE /roles`, `/permissions`, atau
-`PUT/PATCH /users/:id/roles/:assignmentId` (404, route tidak ada).
+Sumber aturan: `dokumentasi/portal/dynamic-rbac-spec-gateway.md`. API assignment per cabang (T-22) sudah diganti:
+`GET/POST /users/:id/roles` dan `DELETE /users/:id/roles/:assignmentId` **dihapus**, sehingga route-nya 404.
+Semua response memakai envelope standar. Setiap perubahan ditulis ke `tenant_audit_log` dalam transaksi yang sama.
 
-| Endpoint | Permission | Request | Response `data` |
-| -------- | ---------- | ------- | --------------- |
-| `GET /roles` | `identity.role.read` | – | `[{ id, code, name, description, scope, isSystem, status }]`; aktor non-platform tidak melihat role `PLATFORM` |
-| `GET /roles/:id` | `identity.role.read` | – | role + `permissions: [code]`; role tidak terlihat → 404 |
-| `GET /permissions` | `identity.role.read` | – | `[{ code, service, resource, action, description }]`; permission khusus platform disembunyikan dari non-platform |
-| `GET /users/:id/roles?includeRevoked=false` | `identity.user_role.read` | query `includeRevoked` = `true`/`false` | `[{ id, roleId, roleCode, roleName, tenantId, branchId, branchName, assignedAt, assignedBy, revokedAt, revokedBy }]`, terbaru dulu. `assignedBy`/`revokedBy` = id user. Non-platform hanya melihat assignment di tenant aktornya |
-| `POST /users/:id/roles` | `identity.user_role.assign` | `{ "roleId": uuid, "branchId": uuid \| null }` (`null` hanya untuk role `PLATFORM`; field lain → 400) | assignment yang dibuat, **201** |
-| `DELETE /users/:id/roles/:assignmentId` | `identity.user_role.revoke` | – | `{ "revoked": true }`, **200** (soft delete, baris tidak diubah selain `deleted_at/by`, `updated_*`) |
+**Role tenant.** Role ber-scope `TENANT` dimiliki satu tenant. Aktor platform wajib mengirim `?tenantId=`.
 
-Urutan pemeriksaan assign (BR-D1D-12), kode error di field `error` envelope:
+| Endpoint | Permission | Request | Catatan |
+| -------- | ---------- | ------- | ------- |
+| `GET /roles` | `identity.role.read` | – | role tenant beserta `holderCount` |
+| `GET /roles/:id` | `identity.role.read` | – | role + permission; role tenant lain → 404 |
+| `POST /roles` | `identity.role.create` | `{ name, description?, permissionIds[] }` | kode diturunkan dari nama; nama dobel → 409 |
+| `PUT /roles/:id` | `identity.role.update` | sama dengan POST | role yang dipegang aktor sendiri → 403 |
+| `PATCH /roles/:id/status` | `identity.role.update` | `{ status }` | |
+| `DELETE /roles/:id` | `identity.role.delete` | – | masih dipegang user aktif → 409 (soft delete) |
+| `GET /permissions` | `identity.role.read` | – | pohon menu → permission aktif yang boleh diberikan (tanpa permission platform) |
 
-1. body tidak valid / field di luar `roleId`,`branchId` → 400
-2. tanpa `identity.user_role.assign` (branch aktif) → 403 (`PermissionGuard`)
-3. user `:id` tanpa `user_branch` di tenant aktor → 404 (kecuali `SUPER_ADMIN`)
-4. user target = aktor sendiri → 403 (BR-D1D-08)
-5. role tidak ada / tidak terlihat (mis. `SUPER_ADMIN` oleh non-platform) → 404; role nonaktif → 422
-6. role `PLATFORM` + `branchId` terisi, atau role `BRANCH` tanpa `branchId` → 422
-7. branch tidak ada / milik tenant lain → 404
-8. hierarki: `OWNER`/`ADMIN` hanya oleh pemegang `OWNER` di branch tujuan atau `SUPER_ADMIN`; aktor wajib memegang
-   `identity.user_role.assign` lewat role-nya **di branch tujuan** (BR-D1D-09) → 403
-9. user target belum punya `user_branch` aktif di branch itu → 422
-10. role sama masih aktif untuk user + branch → 409 (termasuk race: SQLSTATE `23505` dipetakan ke 409, bukan 500)
+**Akses user.** Setiap user punya satu membership tenant, satu role, dan cakupan cabang permanen.
 
-Cabut: `identity.user_role.revoke` → 403; user/assignment di luar scope, sudah dicabut, atau bukan milik user `:id` → 404;
-diri sendiri → 403; hierarki dan kewenangan di branch assignment → 403; `OWNER` aktif terakhir tenant → 409 (BR-D1D-03,
-dihitung per assignment `OWNER` milik user berstatus `active`, KP-32 b; dijaga kunci baris `tenant` dalam satu transaksi).
-Assign dan cabut berjalan dalam transaksi DB (BR-D1D-13). Efek terlihat di JWT dan `/auth/me` pada request berikutnya
-(BR-D1D-07).
+| Endpoint | Permission | Request |
+| -------- | ---------- | ------- |
+| `POST /users` | `identity.user.create` + `identity.user_role.assign` | `{ email, password, name, tenantId?, roleId, branchAccessType, branchIds[] }` |
+| `GET /users/:id/access` | `identity.user_role.read` | – → `{ role, branchAccessType, branches, status }` |
+| `PUT /users/:id/access` | `identity.user_role.assign` | `{ roleId, branchAccessType, branchIds[] }` |
+| `PATCH /users/:id/membership-status` | `identity.user.update` | `{ status: "active" \| "inactive" }` |
+
+Nilai `branchAccessType`:
+* `SINGLE_BRANCH`: tepat 1 cabang.
+* `MULTIPLE_BRANCH`: 2 cabang atau lebih.
+* `ALL_BRANCHES`: 0 cabang dikirim; user otomatis mendapat semua cabang aktif tenant.
+
+Jumlah cabang yang tidak sesuai tipe → 422. Cabang milik tenant lain → 404.
+
+Aturan bersama (kode error ada di field `error` envelope):
+
+* **BR-RL-06 anti-lockout:** setelah perubahan harus tersisa ≥ 1 user aktif yang memegang `identity.role.update`
+  **dan** `identity.user_role.assign`. Bila tidak → 409 dan transaksi di-rollback (dikunci per tenant).
+* **BR-RL-07:** mengubah akses diri sendiri atau role yang dipegang sendiri → 403.
+* **BR-RL-08 anti-eskalasi:** aktor hanya boleh memberi role yang semua permission `identity.*`-nya ia pegang.
+  Aktor juga hanya boleh mengelola user yang role-nya tidak lebih kuat. Pelanggaran → 403. Akun platform dikecualikan.
+* **BR-BR-05:** aktor `SINGLE`/`MULTIPLE` hanya boleh memberi cabangnya sendiri dan tidak boleh memberi `ALL` → 403.
+* `permissionIds` yang berisi permission nonaktif, tidak dikenal, atau khusus platform → 422.
+
+**Cabang aktif session:** `GET /auth/branches` dan `PUT /auth/active-branch` (lihat `frontend-auth-guide.md` §5).
+
+**Audit log:** `GET /audit-logs` (`identity.audit_log.read`, paginasi). Aktor non-platform hanya melihat tenant sendiri.
+Nilai `entityType` / `action` yang ditulis (dipakai untuk filter FE):
+* `ROLE`: `ROLE_CREATED`, `ROLE_UPDATED`, `ROLE_STATUS_CHANGED`, `ROLE_DELETED`
+* `USER_ACCESS`: `USER_CREATED`, `USER_ACCESS_CHANGED`, `MEMBERSHIP_STATUS_CHANGED`
+* `SESSION`: `ACTIVE_BRANCH_SWITCHED`
+* `MENU` / `PERMISSION` / `ROLE_TEMPLATE` (CISO, `tenant_id` kosong): `*_CREATED`, `*_UPDATED`, `*_ACTIVATED`/`*_DEACTIVATED`, `MENU_DELETED`, `TEMPLATE_STATUS_CHANGED`
+
+Mengubah, menonaktifkan, atau menghapus role juga mensyaratkan aktor memegang semua permission `identity.*` yang sudah ada di role itu (BR-RL-08). Nama template role wajib unik (case-insensitive) → 409.
+
+**Platform (CISO, hanya role platform):**
+
+| Endpoint | Permission |
+| -------- | ---------- |
+| `GET/POST /platform/menus`, `PUT /platform/menus/:id`, `PATCH /platform/menus/:id/status`, `DELETE /platform/menus/:id` | `identity.platform_menu.read` (GET) / `identity.platform_menu.manage` |
+| `POST /platform/permissions`, `PUT /platform/permissions/:id`, `PATCH /platform/permissions/:id/status` | `identity.platform_menu.manage` |
+| `GET/POST /platform/role-templates`, `PUT /platform/role-templates/:id`, `PATCH /platform/role-templates/:id/status` | `identity.role_template.manage` |
+
+Aturan menu platform:
+* Pohon menu maksimal 3 level.
+* Menu yang punya route adalah halaman dan memegang permission. Menu tanpa route adalah grup dan memegang sub-menu.
+  Pelanggaran → 422.
+* Kode menu yang dobel → 409.
+* Menghapus menu yang masih punya sub-menu atau permission → 409.
+* Tenant baru otomatis mendapat salinan semua template role yang aktif.
 
 ---
 
@@ -266,8 +303,11 @@ Pemetaan endpoint → permission:
 | `PUT /users/:id`, `PATCH /users/:id/status` | `identity.user.update` |
 | `POST /users/:id/unlock` | `identity.user.unlock` |
 | `GET /roles`, `GET /roles/:id`, `GET /permissions` | `identity.role.read` |
-| `GET /users/:id/roles` | `identity.user_role.read` |
-| `POST /users/:id/roles` / `DELETE /users/:id/roles/:assignmentId` | `identity.user_role.assign` / `identity.user_role.revoke` |
+| `POST /roles` / `PUT`, `PATCH /roles/:id/status` / `DELETE /roles/:id` | `identity.role.create` / `identity.role.update` / `identity.role.delete` |
+| `GET /users/:id/access` / `PUT /users/:id/access` | `identity.user_role.read` / `identity.user_role.assign` |
+| `PATCH /users/:id/membership-status` | `identity.user.update` |
+| `GET /audit-logs` | `identity.audit_log.read` |
+| `/platform/*` | lihat bagian Dynamic RBAC di atas |
 | `GET /admin/sessions` / `DELETE /admin/sessions/:id` | `identity.session.read` / `identity.session.revoke` |
 | `GET /admin/login-history` | `identity.login_history.read` |
 
@@ -279,10 +319,11 @@ Scope tenant (BR-D1C-02/03/05):
   `GET /branches` dan `GET /admin/login-history` oleh aktor non-platform diabaikan (hasil tetap tenant aktor).
 * `POST /users` dan `POST /branches` dengan `tenantId` tenant lain oleh aktor non-platform → **403**.
 * `PATCH /users/:id/status` dengan `inactive` pada diri sendiri → **422** (BR-D1C-06).
-* KP-33: aktor yang bukan `OWNER`/platform (mis. `ADMIN`) tidak boleh mengubah status atau `unlock` user yang memegang
-  `OWNER`/`ADMIN`/`SUPER_ADMIN` → **403**. Menonaktifkan `OWNER` aktif terakhir sebuah tenant → **409**.
-* KP-22 (BR-D1D-10): `OWNER` yang membuat cabang lewat `POST /branches` otomatis mendapat `user_branch` (non-primary)
-  dan `user_role` `OWNER` di cabang itu dalam transaksi yang sama.
+* Dynamic RBAC (menggantikan KP-33/KP-22):
+  * status dan `unlock` user hanya boleh untuk target yang role-nya tidak lebih kuat (BR-RL-08) → **403**;
+  * menonaktifkan pengelola akses terakhir → **409** (BR-RL-06);
+  * `POST /branches` oleh aktor `SINGLE`/`MULTIPLE` → **403**;
+  * cabang baru otomatis masuk cakupan user `ALL_BRANCHES`.
 
 ---
 

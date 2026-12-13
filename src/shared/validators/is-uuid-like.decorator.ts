@@ -1,4 +1,4 @@
-import { Matches } from 'class-validator';
+import { Matches, ValidationOptions } from 'class-validator';
 
 const UUID_LIKE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -8,6 +8,6 @@ const UUID_LIKE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
  * seed ids (e.g. cccccccc-0000-...); path params already accept those, so
  * query filters must too.
  */
-export function IsUuidLike(): PropertyDecorator {
-  return Matches(UUID_LIKE, { message: '$property must be a UUID' });
+export function IsUuidLike(options?: ValidationOptions): PropertyDecorator {
+  return Matches(UUID_LIKE, { message: '$property must be a UUID', ...options });
 }

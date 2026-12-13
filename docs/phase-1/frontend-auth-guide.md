@@ -128,8 +128,16 @@ Content-Type: application/json
       "branchId": "bbbbbbbb-0000-0000-0000-000000000001",
       "branchName": "Main Branch",
       "branchCode": "MAIN",
+      "branchAccessType": "ALL_BRANCHES",
+      "activeBranch": { "id": "bbbbbbbb-0000-0000-0000-000000000001", "code": "MAIN", "name": "Main Branch" },
+      "needsBranchSelection": false,
       "status": "active"
     },
+    "role": { "id": "<role-id>", "code": "OWNER", "name": "Pemilik" },
+    "effectiveBranches": [{ "id": "bbbbbbbb-0000-0000-0000-000000000001", "code": "MAIN", "name": "Main Branch" }],
+    "menus": [
+      { "code": "inventory", "name": "Inventori", "icon": "pi pi-box", "routePath": null, "children": [] }
+    ],
     "roles": ["OWNER", "SUPER_ADMIN"],
     "permissions": ["billing.sale.create", "identity.branch.read", "inventory.item.read"],
     "branches": [
@@ -265,16 +273,38 @@ GET /api/v1/auth/me
 }
 ```
 
-Keterangan field konteks:
+Keterangan field (Dynamic RBAC, sejak migration 1750000000006/7 — spec `dokumentasi/portal/dynamic-rbac-spec-gateway.md`):
 
-- `context`: tenant dan cabang aktif (cabang primary). `null` bila user belum punya assignment cabang.
-- `context.status`: `active` | `tenant_inactive` | `branch_inactive`. Selain `active`, request ke
-  service lain lewat proxy ditolak `403` ("Tenant atau cabang tidak aktif"); login dan `/auth/me` tetap berhasil.
-- `roles`: kode role efektif user (termasuk role `PLATFORM` seperti `SUPER_ADMIN`), terurut.
-- `permissions`: semua permission efektif (semua service, termasuk `identity.*`), tanpa duplikat, terurut.
-  Pakai untuk menampilkan/menyembunyikan menu dan tombol; penegakan akses tetap di backend.
-- `branches`: cabang yang di-assign ke user (informatif; belum ada pergantian cabang, KP-01).
-- Role/permission dimuat ulang di setiap request, jadi perubahan role terlihat pada pemanggilan `/auth/me` berikutnya tanpa logout.
+- `context`: tenant dan cabang aktif **session ini**. `null` bila user tidak punya membership tenant aktif
+  (mis. akun platform murni atau membership dinonaktifkan).
+- `context.branchId/branchName/branchCode`: `null` selama user belum memilih cabang (lihat `needsBranchSelection`).
+- `context.branchAccessType`: `SINGLE_BRANCH` | `MULTIPLE_BRANCH` | `ALL_BRANCHES`.
+- `context.activeBranch`: `{ id, code, name }` cabang aktif, atau `null`.
+- `context.needsBranchSelection`: `true` bila user punya lebih dari satu cabang efektif dan session ini belum
+  memilih. Selama `true`, semua request proxy (`/api/v1/inventory/*`, dst.) ditolak
+  **`409 ACTIVE_BRANCH_REQUIRED`** → FE wajib menampilkan pemilih cabang (`PUT /auth/active-branch`).
+  User dengan tepat satu cabang efektif langsung aktif di cabang itu.
+- `context.status`: `active` | `tenant_inactive` | `branch_inactive` (tidak ada cabang efektif yang aktif).
+  Selain `active`, request proxy ditolak `403`; login dan `/auth/me` tetap berhasil.
+- `role`: role tenant user `{ id, code, name }` (satu role per user per tenant), atau `null`.
+- `roles`: kode role efektif (termasuk role `PLATFORM` seperti `SUPER_ADMIN`), terurut.
+- `permissions`: semua permission efektif yang aktif (semua service, termasuk `identity.*`), terurut.
+  Pakai untuk menampilkan/menyembunyikan tombol; penegakan akses tetap di backend.
+- `effectiveBranches`: cabang yang boleh dipakai user (`{ id, code, name }`). Untuk `ALL_BRANCHES` = semua
+  cabang aktif tenant, termasuk cabang yang dibuat belakangan.
+- `menus`: pohon menu (maks. 3 level) `{ code, name, icon, routePath, children }` yang boleh dilihat user —
+  render sidebar dari sini. Halaman tampil bila user memegang ≥1 permission-nya; grup tampil bila punya anak yang tampil.
+- `branchIds` / `branches` (kompatibilitas lama): id/daftar cabang efektif; `isPrimary: true` = cabang aktif session.
+- Role, permission, menu, dan cabang dimuat ulang di setiap request: perubahan akses berlaku pada request
+  berikutnya tanpa logout. Cabang aktif disimpan per session (tab/perangkat lain bisa di cabang berbeda).
+
+### Cabang aktif — `GET /auth/branches` dan `PUT /auth/active-branch`
+
+`GET /api/v1/auth/branches` → `{ branches: [{ id, code, name, isActive }], activeBranchId }` — daftar untuk pemilih cabang.
+
+`PUT /api/v1/auth/active-branch` dengan body `{ "branchId": "<uuid>" }` → `{ context }` yang baru.
+Error: `404` cabang tenant lain / tidak ada, `403` di luar cakupan user, `422` cabang tidak aktif.
+Setiap pergantian tercatat di audit log tenant (`ACTIVE_BRANCH_SWITCHED`).
 
 ### Response Error (`401 Unauthorized`) — belum login / session expired
 

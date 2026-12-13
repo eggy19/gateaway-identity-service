@@ -20,12 +20,14 @@ describe('LoginHistoryService', () => {
     tenantId: 'tenant-A',
     isPlatform: true,
     roles: [],
+    permissions: [],
   };
   const tenantAdmin: ActorScope = {
     userId: 'admin-1',
     tenantId: 'tenant-A',
     isPlatform: false,
     roles: ['ADMIN'],
+    permissions: [],
   };
 
   const buildEntry = (overrides: Partial<LoginHistoryEntity> = {}): LoginHistoryEntity =>

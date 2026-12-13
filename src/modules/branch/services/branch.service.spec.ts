@@ -65,8 +65,14 @@ describe('BranchService', () => {
   });
 
   describe('tenant scope (BR-D1C-02/03/05)', () => {
-    const platform = { userId: 'sa', tenantId: 'tA', isPlatform: true, roles: [] };
-    const admin = { userId: 'adm', tenantId: 'tA', isPlatform: false, roles: ['ADMIN'] };
+    const platform = { userId: 'sa', tenantId: 'tA', isPlatform: true, roles: [], permissions: [] };
+    const admin = {
+      userId: 'adm',
+      tenantId: 'tA',
+      isPlatform: false,
+      roles: ['ADMIN'],
+      permissions: [],
+    };
     let findByTenant: jest.Mock;
     let findAll: jest.Mock;
     let findById: jest.Mock;

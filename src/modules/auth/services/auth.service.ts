@@ -129,7 +129,7 @@ export class AuthService {
 
   private async recordHistory(
     userId: string | null,
-    branchContext: { tenantId: string; branchId: string } | null,
+    branchContext: { tenantId: string; branchId: string | null } | null,
     context: LoginContext,
     result: LoginResult,
     failureReason: string | null,

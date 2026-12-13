@@ -66,6 +66,8 @@ Gateway bertanggung jawab penuh terhadap:
 * Load user roles
 * Load permissions
 * Validasi konteks aktif sebelum request diteruskan (user aktif, tenant dan cabang aktif; selain itu 403)
+* Cabang aktif dipilih per session (Dynamic RBAC). User dengan lebih dari satu cabang efektif yang belum
+  memilih ditolak **409 `ACTIVE_BRANCH_REQUIRED`** dan request tidak diteruskan.
 
 Gateway **tidak** memetakan route proxy ke permission. Enforcement permission untuk
 route proxy dilakukan di service tujuan (default-deny) berdasarkan claim `permissions`
@@ -155,7 +157,11 @@ JWT ini:
 
 Aturan claim (T-16b, spec prasyarat-kasir BR-D1B-05):
 
-* `roles`: semua kode role efektif user di cabang aktif, **kecuali** role `PLATFORM`
+* `branchId`: cabang aktif **session** (dipilih lewat `PUT /auth/active-branch`, atau otomatis bila user hanya
+  punya satu cabang efektif). Selalu terisi di JWT; Gateway tidak pernah meneruskan request tanpa cabang aktif.
+  Bentuk dan nama claim tidak berubah oleh Dynamic RBAC — downstream tidak perlu diubah.
+* `roles`: kode role tenant user (Dynamic RBAC: satu role per user per tenant, berlaku di semua cabang
+  efektifnya; bisa role custom tenant seperti `GUDANG`), **kecuali** role `PLATFORM`
   (mis. `SUPER_ADMIN`). Hanya untuk tampilan/log/audit, bukan untuk keputusan akses.
 * `permissions`: hanya permission berprefix `<service tujuan>.`. Prefix = kunci route
   di `GATEWAY_ROUTES` (`inventory`, `billing`, `clinical`, `notification`); tidak ada
@@ -166,6 +172,7 @@ Aturan claim (T-16b, spec prasyarat-kasir BR-D1B-05):
   **Data pribadi: dilarang di-log** oleh Gateway maupun downstream di level apa pun, dan
   tidak boleh masuk `audit_log`; downstream hanya boleh menyimpannya sebagai snapshot data
   bisnis (mis. `cashier_name`).
+* Permission yang dinonaktifkan CISO (`permission.is_active = false`) tidak pernah masuk JWT.
 * User tanpa role di cabang aktif tetap diproxy dengan `roles: []`, `permissions: []`;
   downstream yang menolak (403) (BR-D1B-07).
 * Ketiga claim bersifat aditif. JWT dari Gateway lama (tanpa `name`/`roles`/`permissions`)
@@ -202,7 +209,8 @@ Gateway melakukan:
 
 1. Validate session
 2. Retrieve user profile
-3. Resolve konteks aktif: branch primary, status tenant/cabang, roles & permissions
+3. Resolve konteks aktif: membership tenant, cabang aktif session, status tenant/cabang, roles & permissions
+   (tolak 409 `ACTIVE_BRANCH_REQUIRED` bila cabang aktif belum dipilih)
 4. Tolak 403 `Tenant atau cabang tidak aktif` bila tenant/cabang nonaktif atau terhapus
    (BR-D1B-02). Gateway tidak memetakan route ke permission; downstream yang menegakkan
    permission (BR-D1B-09)

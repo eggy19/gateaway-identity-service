@@ -51,7 +51,7 @@ export class PermissionGuard implements CanActivate {
       throw new ForbiddenException(FORBIDDEN_MESSAGE);
     }
 
-    const active = await this.activeContextService.resolve(request.user.id);
+    const active = await this.activeContextService.resolve(request.user.id, request.session?.id);
     if (!active.permissions.includes(required)) {
       throw new ForbiddenException(FORBIDDEN_MESSAGE);
     }

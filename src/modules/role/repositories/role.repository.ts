@@ -1,18 +1,13 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, SelectQueryBuilder } from 'typeorm';
+import { EntityManager, In, IsNull, Repository } from 'typeorm';
 import { PermissionEntity } from '../entities/permission.entity';
 import { RolePermissionEntity } from '../entities/role-permission.entity';
 import { RoleEntity } from '../entities/role.entity';
 import { RoleScope } from '../enums/role-scope.enum';
+import { RoleStatus } from '../enums/role-status.enum';
 
-/**
- * Which roles/permissions a caller may see (BR-D1D-11): the platform sees everything; any other
- * actor sees system roles plus their own tenant's roles, and never PLATFORM-scope roles.
- */
-export type RoleVisibility = { platform: true } | { platform: false; tenantId: string | null };
-
-/** Read-only data access for the role and permission catalogs (§8.4). */
+/** Data access for roles (TEMPLATE, TENANT, PLATFORM) and their permission sets. */
 @Injectable()
 export class RoleRepository {
   constructor(
@@ -22,27 +17,70 @@ export class RoleRepository {
     private readonly permissions: Repository<PermissionEntity>,
   ) {}
 
-  private visibleRoles(visibility: RoleVisibility): SelectQueryBuilder<RoleEntity> {
-    const qb = this.roles.createQueryBuilder('r').where('r.deletedAt IS NULL');
-    if (!visibility.platform) {
-      qb.andWhere('(r.tenantId IS NULL OR r.tenantId = :tenantId)', {
-        tenantId: visibility.tenantId,
-      }).andWhere('r.scope <> :platformScope', { platformScope: RoleScope.Platform });
-    }
-    return qb;
+  private scoped(manager?: EntityManager): Repository<RoleEntity> {
+    return manager ? manager.getRepository(RoleEntity) : this.roles;
   }
 
-  findVisible(visibility: RoleVisibility): Promise<RoleEntity[]> {
-    return this.visibleRoles(visibility).orderBy('r.code', 'ASC').getMany();
+  create(data: Partial<RoleEntity>): RoleEntity {
+    return this.roles.create(data);
   }
 
-  findVisibleById(id: string, visibility: RoleVisibility): Promise<RoleEntity | null> {
-    return this.visibleRoles(visibility).andWhere('r.id = :id', { id }).getOne();
+  save(entity: RoleEntity, manager?: EntityManager): Promise<RoleEntity> {
+    return this.scoped(manager).save(entity);
   }
 
-  /** Live permissions granted to a role, ordered by code. */
-  findPermissionsOfRole(roleId: string): Promise<PermissionEntity[]> {
-    return this.permissions
+  findByScope(scope: RoleScope, tenantId: string | null): Promise<RoleEntity[]> {
+    return this.roles.find({
+      where: { scope, ...(tenantId ? { tenantId } : {}) },
+      order: { name: 'ASC' },
+    });
+  }
+
+  /** A live role by id (any scope); callers check scope and tenant. */
+  findById(id: string, manager?: EntityManager): Promise<RoleEntity | null> {
+    return this.scoped(manager).findOne({ where: { id } });
+  }
+
+  /** Live role codes of a tenant (or templates when `tenantId` is null), for code generation. */
+  async findCodes(
+    scope: RoleScope,
+    tenantId: string | null,
+    manager?: EntityManager,
+  ): Promise<string[]> {
+    const rows = await this.scoped(manager).find({
+      where: { scope, ...(tenantId ? { tenantId } : {}) },
+      select: { code: true },
+    });
+    return rows.map((row) => row.code);
+  }
+
+  /** Template/platform codes share the `tenant_id IS NULL` space of `uq_role_tenant_code`. */
+  existsGlobalCode(code: string): Promise<boolean> {
+    return this.roles.exists({ where: { code, tenantId: IsNull() } });
+  }
+
+  /**
+   * Case-insensitive live-name clash inside a tenant (BR-RL-02); `null` = among templates, which
+   * are copied into every new tenant and would otherwise break `uq_role_tenant_name` there.
+   */
+  existsName(
+    tenantId: string | null,
+    name: string,
+    excludeId: string | null,
+    manager?: EntityManager,
+  ): Promise<boolean> {
+    const qb = this.scoped(manager)
+      .createQueryBuilder('r')
+      .where('lower(r.name) = lower(:name)', { name });
+    if (tenantId) qb.andWhere('r.tenantId = :tenantId', { tenantId });
+    else qb.andWhere('r.scope = :scope', { scope: RoleScope.Template });
+    if (excludeId) qb.andWhere('r.id <> :excludeId', { excludeId });
+    return qb.getExists();
+  }
+
+  /** Live permissions granted to a role (active and inactive), ordered by code. */
+  findPermissionsOfRole(roleId: string, manager?: EntityManager): Promise<PermissionEntity[]> {
+    return (manager ? manager.getRepository(PermissionEntity) : this.permissions)
       .createQueryBuilder('p')
       .innerJoin(RolePermissionEntity, 'rp', 'rp.permissionId = p.id AND rp.deletedAt IS NULL')
       .where('rp.roleId = :roleId', { roleId })
@@ -50,12 +88,92 @@ export class RoleRepository {
       .getMany();
   }
 
-  /** Permission catalog; platform-only permissions are hidden from non-platform actors. */
-  findAllPermissions(includePlatform: boolean): Promise<PermissionEntity[]> {
-    const qb = this.permissions.createQueryBuilder('p').where('p.deletedAt IS NULL');
-    if (!includePlatform) {
-      qb.andWhere('p.isPlatform = :isPlatform', { isPlatform: false });
+  /** Permission ids per role, for list screens. */
+  async findPermissionIdsByRole(roleIds: string[]): Promise<Map<string, string[]>> {
+    const result = new Map<string, string[]>();
+    if (roleIds.length === 0) return result;
+    const rows = await this.roles.manager
+      .getRepository(RolePermissionEntity)
+      .find({ where: { roleId: In(roleIds) }, select: { roleId: true, permissionId: true } });
+    for (const row of rows) {
+      result.set(row.roleId, [...(result.get(row.roleId) ?? []), row.permissionId]);
     }
-    return qb.orderBy('p.code', 'ASC').getMany();
+    return result;
+  }
+
+  /**
+   * Full replacement of a role's permission set: removed rows are soft-deleted, new ones
+   * inserted, unchanged rows kept (rows are never updated). Rows of permissions the CISO has
+   * deactivated are kept too: clients cannot send them, and re-activation must restore the grant
+   * (BR-PM-03).
+   */
+  async replacePermissions(
+    roleId: string,
+    permissionIds: string[],
+    actorId: string,
+    manager: EntityManager,
+  ): Promise<void> {
+    const repo = manager.getRepository(RolePermissionEntity);
+    const current = await repo.find({ where: { roleId } });
+    const inactive =
+      current.length === 0
+        ? []
+        : await manager.getRepository(PermissionEntity).find({
+            select: { id: true },
+            where: { id: In(current.map((row) => row.permissionId)), isActive: false },
+          });
+    const wanted = new Set([...permissionIds, ...inactive.map((p) => p.id)]);
+    const removed = current.filter((row) => !wanted.has(row.permissionId)).map((row) => row.id);
+    if (removed.length > 0) {
+      await repo.update(
+        { id: In(removed) },
+        { deletedAt: new Date(), deletedBy: actorId, updatedBy: actorId },
+      );
+    }
+    const kept = new Set(current.map((row) => row.permissionId));
+    const added = permissionIds.filter((id) => !kept.has(id));
+    if (added.length > 0) {
+      await repo.insert(
+        added.map((permissionId) => ({
+          roleId,
+          permissionId,
+          createdBy: actorId,
+          updatedBy: actorId,
+        })),
+      );
+    }
+  }
+
+  /** BR-TPL-02: copy every active template (with its permissions) into a new tenant. */
+  async copyTemplatesToTenant(
+    tenantId: string,
+    actorId: string,
+    manager: EntityManager,
+  ): Promise<void> {
+    const templates = await manager
+      .getRepository(RoleEntity)
+      .find({ where: { scope: RoleScope.Template, status: RoleStatus.Active } });
+    for (const template of templates) {
+      const role = await manager.getRepository(RoleEntity).save(
+        this.roles.create({
+          tenantId,
+          code: template.code,
+          name: template.name,
+          description: template.description,
+          scope: RoleScope.Tenant,
+          isSystem: false,
+          status: RoleStatus.Active,
+          createdBy: actorId,
+          updatedBy: actorId,
+        }),
+      );
+      const permissions = await this.findPermissionsOfRole(template.id, manager);
+      await this.replacePermissions(
+        role.id,
+        permissions.map((p) => p.id),
+        actorId,
+        manager,
+      );
+    }
   }
 }

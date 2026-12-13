@@ -20,12 +20,14 @@ describe('AdminSessionService', () => {
     tenantId: 'tenant-A',
     isPlatform: true,
     roles: [],
+    permissions: [],
   };
   const tenantAdmin: ActorScope = {
     userId: 'admin-1',
     tenantId: 'tenant-A',
     isPlatform: false,
     roles: ['ADMIN'],
+    permissions: [],
   };
 
   const buildSession = (overrides: Partial<SessionEntity> = {}): SessionEntity =>

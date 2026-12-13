@@ -1,33 +1,14 @@
+import { BranchAccessType } from '../../user/enums/branch-access-type.enum';
+import { TenantUserStatus } from '../../user/enums/tenant-user-status.enum';
 import { RoleScope } from '../enums/role-scope.enum';
 import type { EffectiveGrantRow } from '../repositories/user-role.repository';
 import { ActiveContextService, jwtPermissions, jwtRoles } from './active-context.service';
 
-const d = (iso: string) => new Date(iso);
-
-function setup(opts: {
-  assignments?: Array<{ id: string; branchId: string; isPrimary: boolean; createdAt: Date }>;
-  branches?: Array<Record<string, unknown>>;
-  tenants?: Array<Record<string, unknown>>;
-  grants?: EffectiveGrantRow[];
-}) {
-  const findByUser = jest.fn().mockResolvedValue(opts.assignments ?? []);
-  const findBranches = jest.fn().mockResolvedValue(opts.branches ?? []);
-  const findTenants = jest.fn().mockResolvedValue(opts.tenants ?? []);
-  const findGrants = jest.fn().mockResolvedValue(opts.grants ?? []);
-  const service = new ActiveContextService(
-    { findByUser } as never,
-    { findByIdsWithDeleted: findBranches } as never,
-    { findByIdsWithDeleted: findTenants } as never,
-    { findEffectiveGrants: findGrants } as never,
-  );
-  return { service, findGrants, findBranches, findTenants };
-}
-
-const branch = (over: Record<string, unknown> = {}) => ({
-  id: 'b1',
+const branch = (id: string, over: Record<string, unknown> = {}) => ({
+  id,
   tenantId: 't1',
-  name: 'Cabang Pusat',
-  code: 'MAIN',
+  name: `Cabang ${id}`,
+  code: id.toUpperCase(),
   status: 'active',
   deletedAt: null,
   ...over,
@@ -40,135 +21,192 @@ const tenant = (over: Record<string, unknown> = {}) => ({
   deletedAt: null,
   ...over,
 });
-const primary = { id: 'ub1', branchId: 'b1', isPrimary: true, createdAt: d('2026-01-01') };
+const member = (type: BranchAccessType, status = TenantUserStatus.Active) => ({
+  userId: 'u1',
+  tenantId: 't1',
+  branchAccessType: type,
+  status,
+});
 const g = (
   roleCode: string,
   permissionCode: string | null,
-  roleScope: RoleScope = RoleScope.Branch,
-): EffectiveGrantRow => ({ roleCode, roleScope, permissionCode });
+  roleScope = RoleScope.Tenant,
+): EffectiveGrantRow => ({
+  roleId: `r-${roleCode}`,
+  roleCode,
+  roleName: roleCode,
+  roleScope,
+  permissionCode,
+});
 
-describe('ActiveContextService', () => {
-  it('resolves context, merged roles and sorted unique permissions (AC-D1B-02)', async () => {
+function setup(opts: {
+  membership?: ReturnType<typeof member> | null;
+  scopeRows?: Array<{ branchId: string; tenantId: string }>;
+  tenantBranches?: Array<ReturnType<typeof branch>>;
+  branchesById?: Array<ReturnType<typeof branch>>;
+  tenants?: Array<ReturnType<typeof tenant>>;
+  grants?: EffectiveGrantRow[];
+  stored?: string | null;
+}) {
+  const findGrants = jest.fn().mockResolvedValue(opts.grants ?? []);
+  const findStored = jest.fn().mockResolvedValue(opts.stored ?? null);
+  const service = new ActiveContextService(
+    { findByUser: jest.fn().mockResolvedValue(opts.membership ?? null) } as never,
+    { findByUser: jest.fn().mockResolvedValue(opts.scopeRows ?? []) } as never,
+    {
+      findByTenant: jest.fn().mockResolvedValue(opts.tenantBranches ?? []),
+      findByIdsWithDeleted: jest.fn().mockResolvedValue(opts.branchesById ?? []),
+    } as never,
+    { findByIdsWithDeleted: jest.fn().mockResolvedValue(opts.tenants ?? [tenant()]) } as never,
+    { findEffectiveGrants: findGrants } as never,
+    { findActiveBranchId: findStored } as never,
+  );
+  return { service, findGrants, findStored };
+}
+
+describe('ActiveContextService (Dynamic RBAC BR-BR-02, BR-AB-02..04, BR-RT-01)', () => {
+  it('SINGLE: the only effective branch is active automatically (BR-AB-02)', async () => {
     const { service, findGrants } = setup({
-      assignments: [primary],
-      branches: [branch()],
-      tenants: [tenant()],
-      grants: [
-        g('OWNER', 'inventory.item.read'),
-        g('APOTEKER', 'inventory.item.read'),
-        g('APOTEKER', 'billing.sale.create'),
-        g('OWNER', null),
-        g('SUPER_ADMIN', 'identity.tenant.create', RoleScope.Platform),
-      ],
+      membership: member(BranchAccessType.Single),
+      scopeRows: [{ branchId: 'smt', tenantId: 't1' }],
+      branchesById: [branch('smt')],
+      grants: [g('KASIR', 'billing.sale.create'), g('KASIR', 'inventory.pos_item.read')],
     });
-    const ctx = await service.resolve('u1');
-    expect(findGrants).toHaveBeenCalledWith('u1', 't1', 'b1');
-    expect(ctx.context).toEqual({
+    const ctx = await service.resolve('u1', 's1');
+
+    expect(findGrants).toHaveBeenCalledWith('u1', 't1');
+    expect(ctx.context).toMatchObject({
       tenantId: 't1',
-      tenantName: 'Apotek Sehat',
-      tenantCode: 'APT-001',
-      branchId: 'b1',
-      branchName: 'Cabang Pusat',
-      branchCode: 'MAIN',
+      branchId: 'smt',
+      branchAccessType: BranchAccessType.Single,
+      needsBranchSelection: false,
       status: 'active',
     });
-    expect(ctx.roles).toEqual(['APOTEKER', 'OWNER', 'SUPER_ADMIN']);
-    expect(ctx.platformRoles).toEqual(['SUPER_ADMIN']);
-    expect(ctx.permissions).toEqual([
-      'billing.sale.create',
-      'identity.tenant.create',
-      'inventory.item.read',
-    ]);
-    expect(ctx.branches).toEqual([{ branchId: 'b1', branchName: 'Cabang Pusat', isPrimary: true }]);
+    expect(ctx.role).toEqual({ id: 'r-KASIR', code: 'KASIR', name: 'KASIR' });
+    expect(ctx.permissions).toEqual(['billing.sale.create', 'inventory.pos_item.read']);
   });
 
-  it('JWT helpers: roles drop PLATFORM; permissions only for the service prefix (AC-D1B-05)', async () => {
+  it('ALL: every active branch of the tenant, sorted by code; none chosen -> selection needed', async () => {
     const { service } = setup({
-      assignments: [primary],
-      branches: [branch()],
-      tenants: [tenant()],
-      grants: [
-        g('OWNER', 'inventory.item.read'),
-        g('OWNER', 'inventoryx.other.read'),
-        g('OWNER', 'billing.sale.create'),
-        g('SUPER_ADMIN', 'identity.tenant.create', RoleScope.Platform),
+      membership: member(BranchAccessType.All),
+      tenantBranches: [branch('smt'), branch('jda'), branch('off', { status: 'inactive' })],
+    });
+    const ctx = await service.resolve('u1', 's1');
+
+    expect(ctx.effectiveBranches.map((b) => b.id)).toEqual(['jda', 'smt']);
+    expect(ctx.context).toMatchObject({
+      branchId: null,
+      needsBranchSelection: true,
+      status: 'active',
+    });
+  });
+
+  it('uses the stored choice of the session while it is still effective (BR-AB-01/04)', async () => {
+    const opts = {
+      membership: member(BranchAccessType.Multiple),
+      scopeRows: [
+        { branchId: 'smt', tenantId: 't1' },
+        { branchId: 'jda', tenantId: 't1' },
       ],
-    });
-    const ctx = await service.resolve('u1');
-    expect(jwtRoles(ctx)).toEqual(['OWNER']);
-    expect(jwtPermissions(ctx, 'inventory')).toEqual(['inventory.item.read']);
-    expect(jwtPermissions(ctx, 'billing')).toEqual(['billing.sale.create']);
-    expect(jwtPermissions(ctx, 'identity')).toEqual(['identity.tenant.create']);
+      branchesById: [branch('smt'), branch('jda')],
+    };
+    const chosen = await setup({ ...opts, stored: 'jda' }).service.resolve('u1', 's1');
+    expect(chosen.context?.activeBranch).toEqual({ id: 'jda', code: 'JDA', name: 'Cabang jda' });
+    expect(chosen.branches.find((b) => b.isPrimary)?.branchId).toBe('jda');
+
+    const revoked = await setup({ ...opts, stored: 'gone' }).service.resolve('u1', 's1');
+    expect(revoked.context).toMatchObject({ branchId: null, needsBranchSelection: true });
   });
 
-  it('no assignment -> context null, empty branches, grants queried with null scope', async () => {
-    const { service, findGrants, findBranches } = setup({});
-    const ctx = await service.resolve('u1');
-    expect(ctx.context).toBeNull();
-    expect(ctx.branches).toEqual([]);
-    expect(findBranches).toHaveBeenCalledWith([]);
-    expect(findGrants).toHaveBeenCalledWith('u1', null, null);
+  it('AC-AB-04: stored branch removed from scope or deactivated -> never active; one left = automatic', async () => {
+    // JDA dicabut dari scope: sisa SMT -> otomatis SMT, bukan JDA
+    const dropped = await setup({
+      membership: member(BranchAccessType.Multiple),
+      scopeRows: [{ branchId: 'smt', tenantId: 't1' }],
+      branchesById: [branch('smt')],
+      stored: 'jda',
+    }).service.resolve('u1', 's1');
+    expect(dropped.context).toMatchObject({ branchId: 'smt', needsBranchSelection: false });
+
+    // ALL: JDA dinonaktifkan -> tidak ada di cabang efektif, sisa SMT otomatis
+    const inactive = await setup({
+      membership: member(BranchAccessType.All),
+      tenantBranches: [branch('smt'), branch('jda', { status: 'inactive' })],
+      stored: 'jda',
+    }).service.resolve('u1', 's1');
+    expect(inactive.context).toMatchObject({ branchId: 'smt', needsBranchSelection: false });
+
+    // Cabang di scope MULTIPLE terhapus/nonaktif sehingga sisa dua cabang lain -> wajib pilih ulang
+    const several = await setup({
+      membership: member(BranchAccessType.All),
+      tenantBranches: [branch('smt'), branch('bdg'), branch('jda', { deletedAt: new Date() })],
+      stored: 'jda',
+    }).service.resolve('u1', 's1');
+    expect(several.context).toMatchObject({ branchId: null, needsBranchSelection: true });
   });
 
-  it('BR-D1B-01 / AC-D1B-03: primary branch wins over older non-primary assignment', async () => {
-    const other = { id: 'ub0', branchId: 'b0', isPrimary: false, createdAt: d('2025-01-01') };
-    const { service, findGrants } = setup({
-      assignments: [other, primary],
-      branches: [branch(), branch({ id: 'b0', name: 'Cabang Q' })],
-      tenants: [tenant()],
-    });
-    const ctx = await service.resolve('u1');
-    expect(findGrants).toHaveBeenCalledWith('u1', 't1', 'b1');
-    expect(ctx.branches).toEqual([
-      { branchId: 'b0', branchName: 'Cabang Q', isPrimary: false },
-      { branchId: 'b1', branchName: 'Cabang Pusat', isPrimary: true },
-    ]);
-  });
-
-  it('falls back to the oldest assignment when none is primary', async () => {
-    const a = { id: 'a', branchId: 'b1', isPrimary: false, createdAt: d('2026-02-01') };
-    const b = { id: 'b', branchId: 'b0', isPrimary: false, createdAt: d('2026-01-01') };
-    const { service, findGrants } = setup({
-      assignments: [a, b],
-      branches: [branch(), branch({ id: 'b0' })],
-      tenants: [tenant()],
+  it('no session id = no stored lookup (right after login)', async () => {
+    const { service, findStored } = setup({
+      membership: member(BranchAccessType.All),
+      tenantBranches: [],
     });
     await service.resolve('u1');
-    expect(findGrants).toHaveBeenCalledWith('u1', 't1', 'b0');
+    expect(findStored).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['tenant inactive', { tenants: [tenant({ status: 'inactive' })] }, 'tenant_inactive'],
-    [
-      'tenant soft-deleted',
-      { tenants: [tenant({ deletedAt: d('2026-03-01') })] },
-      'tenant_inactive',
-    ],
-    ['tenant missing', { tenants: [] }, 'tenant_inactive'],
-    ['branch inactive', { branches: [branch({ status: 'inactive' })] }, 'branch_inactive'],
-    [
-      'branch soft-deleted',
-      { branches: [branch({ deletedAt: d('2026-03-01') })] },
-      'branch_inactive',
-    ],
-  ])('G4 / AC-D1B-06: %s -> context.status', async (_label, over, expected) => {
-    const { service } = setup({
-      assignments: [primary],
-      branches: [branch()],
-      tenants: [tenant()],
-      ...over,
-    });
-    const ctx = await service.resolve('u1');
-    expect(ctx.context?.status).toBe(expected);
+  it('flags an inactive tenant and a member without usable branches', async () => {
+    const inactiveTenant = await setup({
+      membership: member(BranchAccessType.All),
+      tenantBranches: [branch('smt')],
+      tenants: [tenant({ status: 'inactive' })],
+    }).service.resolve('u1');
+    expect(inactiveTenant.context?.status).toBe('tenant_inactive');
+
+    const noBranch = await setup({
+      membership: member(BranchAccessType.All),
+      tenantBranches: [],
+    }).service.resolve('u1');
+    expect(noBranch.context?.status).toBe('branch_inactive');
   });
 
-  it('soft-deleted branch is hidden from `branches` list', async () => {
-    const { service } = setup({
-      assignments: [primary],
-      branches: [branch({ deletedAt: d('2026-03-01') })],
-      tenants: [tenant()],
+  it('inactive membership = no context and no tenant grants (BR-BR-08); platform roles kept', async () => {
+    const { service, findGrants } = setup({
+      membership: member(BranchAccessType.All, TenantUserStatus.Inactive),
+      grants: [g('SUPER_ADMIN', 'identity.tenant.create', RoleScope.Platform)],
     });
     const ctx = await service.resolve('u1');
-    expect(ctx.branches).toEqual([]);
+
+    expect(findGrants).toHaveBeenCalledWith('u1', null);
+    expect(ctx.context).toBeNull();
+    expect(ctx.role).toBeNull();
+    expect(ctx.platformRoles).toEqual(['SUPER_ADMIN']);
+  });
+
+  it('ignores scope rows of another tenant', async () => {
+    const { service } = setup({
+      membership: member(BranchAccessType.Single),
+      scopeRows: [{ branchId: 'x', tenantId: 't2' }],
+      branchesById: [],
+    });
+    const ctx = await service.resolve('u1');
+    expect(ctx.effectiveBranches).toEqual([]);
+  });
+});
+
+describe('jwtRoles / jwtPermissions', () => {
+  const ctx = {
+    context: null,
+    roles: ['OWNER', 'SUPER_ADMIN'],
+    platformRoles: ['SUPER_ADMIN'],
+    permissions: ['billing.sale.create', 'identity.user.read', 'inventory.item.read'],
+    role: null,
+    effectiveBranches: [],
+    branches: [],
+  };
+
+  it('drops platform roles and filters permissions per service prefix', () => {
+    expect(jwtRoles(ctx)).toEqual(['OWNER']);
+    expect(jwtPermissions(ctx, 'inventory')).toEqual(['inventory.item.read']);
+    expect(jwtPermissions(ctx, 'identity')).toEqual(['identity.user.read']);
   });
 });

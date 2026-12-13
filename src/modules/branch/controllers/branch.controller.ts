@@ -3,7 +3,6 @@ import type { ActorScope } from '../../../shared/auth/actor-scope';
 import { Actor } from '../../../shared/auth/decorators/actor.decorator';
 import { RequirePermission } from '../../../shared/auth/decorators/require-permission.decorator';
 import { ResponseMessage } from '../../../shared/decorators/response-message.decorator';
-import { BranchCreationService } from '../../identity-admin/services/branch-creation.service';
 import { BranchResponseDto } from '../dto/branch-response.dto';
 import { CreateBranchDto } from '../dto/create-branch.dto';
 import { UpdateBranchDto } from '../dto/update-branch.dto';
@@ -12,10 +11,7 @@ import { BranchService } from '../services/branch.service';
 
 @Controller('branches')
 export class BranchController {
-  constructor(
-    private readonly branchService: BranchService,
-    private readonly branchCreationService: BranchCreationService,
-  ) {}
+  constructor(private readonly branchService: BranchService) {}
 
   @Get()
   @RequirePermission('identity.branch.read')
@@ -44,7 +40,7 @@ export class BranchController {
     @Body() dto: CreateBranchDto,
     @Actor() actor: ActorScope,
   ): Promise<BranchResponseDto> {
-    const branch = await this.branchCreationService.create(dto, actor);
+    const branch = await this.branchService.createInScope(dto, actor);
     return BranchMapper.toResponse(branch);
   }
 

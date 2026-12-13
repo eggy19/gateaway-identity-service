@@ -248,7 +248,7 @@ Browser / Client
 ▼
 [4] Gateway Service
     → Cek routing table → target = INVENTORY_SERVICE_URL
-    → Load user branch (tenantId + branchId) dari database
+    → Load membership tenant + cabang aktif session (Dynamic RBAC; belum dipilih → 409 ACTIVE_BRANCH_REQUIRED)
     → Sign Internal JWT (Ed25519, expiry 5 menit):
        { sub, tenantId, branchId, sessionId, requestId, aud: 'inventory-service' }
     → Tolak path bersegmen `internal` (404) dan dot-segment `.`/`..` termasuk yang di-encode (400)

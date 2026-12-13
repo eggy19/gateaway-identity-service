@@ -1,25 +1,17 @@
-import {
-  BadRequestException,
-  ConflictException,
-  ForbiddenException,
-  Inject,
-  Injectable,
-  Logger,
-  NotFoundException,
-} from '@nestjs/common';
+import { ConflictException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
-import { ActorScope, canAccessTenant, FORBIDDEN_MESSAGE } from '../../../shared/auth/actor-scope';
+import { ActorScope, canAccessTenant } from '../../../shared/auth/actor-scope';
 import { BranchService } from '../../branch/services/branch.service';
 import { TenantService } from '../../tenant/services/tenant.service';
 import type { AuthInstance } from '../../../shared/auth/better-auth';
 import { AUTH_INSTANCE } from '../../../shared/auth/auth.tokens';
 import { UserEntity } from '../../../shared/auth/entities/user.entity';
-import { CreateUserDto } from '../dto/create-user.dto';
 import { UpdateUserDto } from '../dto/update-user.dto';
 import { UpdateUserStatusDto } from '../dto/update-user-status.dto';
 import { UserRepository } from '../repositories/user.repository';
 import { UserSecurityRepository } from '../repositories/user-security.repository';
 import { UserBranchRepository } from '../repositories/user-branch.repository';
+import { TenantUserRepository } from '../repositories/tenant-user.repository';
 import { UserSecurityService } from './user-security.service';
 import {
   UserBranchWithContext,
@@ -36,6 +28,7 @@ export class UserService {
     private readonly userRepository: UserRepository,
     private readonly userSecurityRepository: UserSecurityRepository,
     private readonly userBranchRepository: UserBranchRepository,
+    private readonly tenantUserRepository: TenantUserRepository,
     private readonly userSecurityService: UserSecurityService,
     private readonly tenantService: TenantService,
     private readonly branchService: BranchService,
@@ -43,54 +36,34 @@ export class UserService {
   ) {}
 
   /**
-   * Create User flow (Business Flow §6): validate tenant + branch, dedupe email,
-   * create the Better Auth user, then create user_security and assign the branch.
+   * Create User flow: dedupe email, create the Better Auth user, then (one transaction)
+   * user_security + the caller's access writes (membership, scope, role — Dynamic RBAC §8.1.3).
    *
-   * The Better Auth user is created through Better Auth's own connection (it
-   * cannot share the TypeORM transaction), so the custom-table writes run in a
-   * transaction with best-effort compensation if they fail.
+   * The Better Auth user is created through Better Auth's own connection (it cannot share the
+   * TypeORM transaction), so the custom-table writes run in a transaction with best-effort
+   * compensation if they fail.
    */
-  async create(dto: CreateUserDto, actor: ActorScope): Promise<UserEntity> {
-    // Tenant scope (BR-D1C-02): a non-platform actor may only create users in their own tenant.
-    if (!canAccessTenant(actor, dto.tenantId)) {
-      throw new ForbiddenException(FORBIDDEN_MESSAGE);
-    }
-    const actorId = actor.userId;
-    const tenant = await this.tenantService.findActiveByIdOrThrow(dto.tenantId);
-    const branch = await this.branchService.findActiveByIdOrThrow(dto.branchId);
-    if (branch.tenantId !== tenant.id) {
-      throw new BadRequestException('Branch does not belong to the specified tenant');
-    }
-
-    if (await this.userRepository.existsByEmail(dto.email)) {
-      throw new ConflictException(`Email "${dto.email}" is already registered`);
+  async create(
+    input: { email: string; password: string; name: string },
+    actorId: string,
+    writeAccess: (userId: string, manager: EntityManager) => Promise<void>,
+  ): Promise<UserEntity> {
+    if (await this.userRepository.existsByEmail(input.email)) {
+      throw new ConflictException(`Email "${input.email}" is already registered`);
     }
 
     const signUp = await this.auth.api.signUpEmail({
-      body: { email: dto.email, password: dto.password, name: dto.name },
+      body: { email: input.email, password: input.password, name: input.name },
     });
     const userId = signUp.user.id;
 
     try {
       await this.dataSource.transaction(async (manager) => {
         await this.userSecurityRepository.save(
-          this.userSecurityRepository.create({
-            userId,
-            createdBy: actorId,
-            updatedBy: actorId,
-          }),
+          this.userSecurityRepository.create({ userId, createdBy: actorId, updatedBy: actorId }),
           manager,
         );
-        await this.userBranchRepository.save(
-          this.userBranchRepository.create({
-            userId,
-            branchId: dto.branchId,
-            isPrimary: true,
-            createdBy: actorId,
-            updatedBy: actorId,
-          }),
-          manager,
-        );
+        await writeAccess(userId, manager);
       });
     } catch (error) {
       await this.rollbackAuthUser(userId);
@@ -108,7 +81,7 @@ export class UserService {
 
   /**
    * Activate / deactivate a user (PATCH /users/:id/status). Plain write: scope and the
-   * business rules (self, hierarchy, last OWNER) are enforced by `UserAdminService`.
+   * business rules (self, escalation, access manager) are enforced by `UserAdminService`.
    */
   async updateStatus(
     id: string,
@@ -121,14 +94,13 @@ export class UserService {
   }
 
   /**
-   * Whether the user has a live `user_branch` in the actor's tenant (BR-D1C-02); always true
-   * for the platform. Callers translate `false` into 404 (BR-D1C-05).
+   * Whether the user is a member of the actor's tenant (BR-D1C-02, Dynamic RBAC BR-BR-01);
+   * always true for the platform. Callers translate `false` into 404 (BR-D1C-05).
    */
   async isUserInScope(userId: string, actor: ActorScope): Promise<boolean> {
     if (actor.isPlatform) return true;
-    const scopeBranchIds = await this.scopeBranchIds(actor);
-    const assignments = await this.userBranchRepository.findByUser(userId);
-    return assignments.some((assignment) => scopeBranchIds.has(assignment.branchId));
+    const membership = await this.tenantUserRepository.findByUser(userId);
+    return !!membership && membership.tenantId === actor.tenantId;
   }
 
   /** Users that are in the actor's tenant scope; 404 for missing or out-of-scope users. */
@@ -143,14 +115,9 @@ export class UserService {
   /** Ids of users in the actor's tenant, or `null` for the platform (no restriction). */
   async findUserIdsInScope(actor: ActorScope): Promise<string[] | null> {
     if (actor.isPlatform) return null;
-    const scopeBranchIds = await this.scopeBranchIds(actor);
-    const assignments = await this.userBranchRepository.findByBranchIds([...scopeBranchIds]);
-    return [...new Set(assignments.map((assignment) => assignment.userId))];
-  }
-
-  private async scopeBranchIds(actor: ActorScope): Promise<Set<string>> {
-    const branches = await this.branchService.findAllInScope(actor);
-    return new Set(branches.map((branch) => branch.id));
+    if (!actor.tenantId) return [];
+    const members = await this.tenantUserRepository.findByTenant(actor.tenantId);
+    return members.map((member) => member.userId);
   }
 
   findAll(): Promise<UserEntity[]> {
@@ -162,13 +129,14 @@ export class UserService {
   }
 
   /**
-   * Admin list: every user joined in memory with its security state and
-   * primary branch/tenant. Branch and tenant names are resolved through their
-   * owning services (module-ownership rule), not by cross-module joins.
+   * Admin list: every user joined in memory with its security state, tenant (membership) and
+   * first scope branch (`null` for ALL_BRANCHES). Branch and tenant names are resolved through
+   * their owning services (module-ownership rule), not by cross-module joins.
    */
   async findAllWithContext(actor: ActorScope): Promise<UserWithContext[]> {
-    const [allUsers, allAssignments, securities, branches, tenants] = await Promise.all([
+    const [allUsers, members, allAssignments, securities, branches, tenants] = await Promise.all([
       this.userRepository.findAll(),
+      this.tenantUserRepository.findAll(),
       this.userBranchRepository.findAll(),
       this.userSecurityRepository.findAll(),
       this.branchService.findAllInScope(actor),
@@ -178,39 +146,35 @@ export class UserService {
     const branchById = new Map(branches.map((branch) => [branch.id, branch]));
     const tenantById = new Map(tenants.map((tenant) => [tenant.id, tenant]));
     const securityByUser = new Map(securities.map((security) => [security.userId, security]));
-    // Non-platform actors only see assignments in their tenant, and only users that have one
-    // (BR-D1C-02); this also keeps another tenant's branch names out of the response.
-    const assignments = actor.isPlatform
-      ? allAssignments
-      : allAssignments.filter((assignment) => branchById.has(assignment.branchId));
+    const memberByUser = new Map(members.map((member) => [member.userId, member]));
+    // Branches in scope only: keeps another tenant's branch names out of the response.
+    const assignments = allAssignments.filter((assignment) => branchById.has(assignment.branchId));
     const assignmentsByUser = new Map<string, typeof assignments>();
     for (const assignment of assignments) {
       const list = assignmentsByUser.get(assignment.userId) ?? [];
       list.push(assignment);
       assignmentsByUser.set(assignment.userId, list);
     }
+    // Non-platform actors only see members of their tenant (BR-D1C-02).
     const users = actor.isPlatform
       ? allUsers
-      : allUsers.filter((user) => assignmentsByUser.has(user.id));
+      : allUsers.filter((user) => memberByUser.get(user.id)?.tenantId === actor.tenantId);
 
     return users.map((user) => {
-      const userAssignments = assignmentsByUser.get(user.id) ?? [];
-      const primary =
-        userAssignments.find((assignment) => assignment.isPrimary) ?? userAssignments[0];
-      const primaryBranch = primary ? (branchById.get(primary.branchId) ?? null) : null;
-      const tenant = primaryBranch ? (tenantById.get(primaryBranch.tenantId) ?? null) : null;
+      const first = assignmentsByUser.get(user.id)?.[0];
+      const member = memberByUser.get(user.id);
       const security = securityByUser.get(user.id) ?? null;
       return {
         user,
         security,
         isLocked: this.userSecurityService.isLocked(security),
-        primaryBranch,
-        tenant,
+        primaryBranch: first ? (branchById.get(first.branchId) ?? null) : null,
+        tenant: member ? (tenantById.get(member.tenantId) ?? null) : null,
       };
     });
   }
 
-  /** Admin detail: user + security state + every branch assignment with names. */
+  /** Admin detail: user + security state + every branch-scope row with names. */
   async findDetail(id: string, actor: ActorScope): Promise<UserDetailContext> {
     const user = await this.findByIdInScopeOrThrow(id, actor);
     const [security, assignments, tenants] = await Promise.all([
@@ -243,17 +207,17 @@ export class UserService {
     return this.userRepository.findByEmail(email);
   }
 
-  /** Resolves the user's primary (or first) branch and its tenant, for login context. */
+  /** Login-history context: membership tenant + first scope branch (`null` for ALL_BRANCHES). */
   async getPrimaryBranchContext(
     userId: string,
-  ): Promise<{ tenantId: string; branchId: string } | null> {
-    const assignments = await this.userBranchRepository.findByUser(userId);
-    const primary = assignments.find((assignment) => assignment.isPrimary) ?? assignments[0];
-    if (!primary) {
+  ): Promise<{ tenantId: string; branchId: string | null } | null> {
+    const membership = await this.tenantUserRepository.findByUser(userId);
+    if (!membership) {
       return null;
     }
-    const branch = await this.branchService.findByIdOrThrow(primary.branchId);
-    return { tenantId: branch.tenantId, branchId: branch.id };
+    const assignments = await this.userBranchRepository.findByUser(userId);
+    const first = assignments.find((assignment) => assignment.tenantId === membership.tenantId);
+    return { tenantId: membership.tenantId, branchId: first?.branchId ?? null };
   }
 
   async findByIdOrThrow(id: string, manager?: EntityManager): Promise<UserEntity> {

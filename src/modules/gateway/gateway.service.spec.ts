@@ -1,5 +1,6 @@
 import { BadRequestException, Logger, NotFoundException } from '@nestjs/common';
 import type { ActiveContext, ActiveContextStatus } from '../role/services/active-context.service';
+import { BranchAccessType } from '../user/enums/branch-access-type.enum';
 import { GATEWAY_ROUTES } from './gateway-routes.config';
 import { BLOCKED_REQUEST_HEADERS, GatewayService } from './gateway.service';
 
@@ -14,6 +15,9 @@ function activeCtx(over: Partial<ActiveContext> = {}, status: ActiveContextStatu
       branchId: 'b1',
       branchName: 'B',
       branchCode: 'B1',
+      branchAccessType: BranchAccessType.Single,
+      activeBranch: { id: 'b1', code: 'B1', name: 'B' },
+      needsBranchSelection: false,
       status,
     },
     roles: ['OWNER', 'SUPER_ADMIN'],
@@ -27,6 +31,8 @@ function activeCtx(over: Partial<ActiveContext> = {}, status: ActiveContextStatu
       'notification.template.read',
     ],
     branches: [],
+    role: { id: 'r1', code: 'OWNER', name: 'Pemilik' },
+    effectiveBranches: [{ id: 'b1', code: 'B1', name: 'B' }],
     ...over,
   };
   return ctx;
@@ -205,6 +211,27 @@ describe('GatewayService', () => {
         service.forward(makeReq('/api/v1/inventory/x'), user, session, 'inventory'),
       ).rejects.toMatchObject({ status: 403 });
       expect(sign).not.toHaveBeenCalled();
+    });
+
+    it('AC-AB-02: several branches and none chosen -> 409 ACTIVE_BRANCH_REQUIRED, not forwarded', async () => {
+      const base = activeCtx();
+      const ctx = activeCtx({
+        context: {
+          ...base.context!,
+          branchId: null,
+          branchName: null,
+          branchCode: null,
+          activeBranch: null,
+          needsBranchSelection: true,
+        },
+      });
+      const { service, sign, request, findPrimary } = setup(undefined, ctx);
+      await expect(
+        service.forward(makeReq('/api/v1/inventory/x'), user, session, 'inventory'),
+      ).rejects.toMatchObject({ status: 409, name: 'ACTIVE_BRANCH_REQUIRED' });
+      expect(findPrimary).toHaveBeenCalledWith('user-1', 'sess-1');
+      expect(sign).not.toHaveBeenCalled();
+      expect(request).not.toHaveBeenCalled();
     });
 
     it('AC-D1B-15: user name never appears in any log line (200, 403 downstream, 503)', async () => {

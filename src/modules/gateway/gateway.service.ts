@@ -19,6 +19,7 @@ import {
   jwtRoles,
 } from '../role/services/active-context.service';
 import { GATEWAY_ROUTES } from './gateway-routes.config';
+import { ActiveBranchRequiredException } from '../../shared/exceptions/active-branch-required.exception';
 
 interface RequestWithId extends Request {
   requestId?: string;
@@ -90,7 +91,8 @@ export class GatewayService {
       throw new ServiceUnavailableException(`Downstream service '${service}' is not configured`);
     }
 
-    const active = await this.activeContext.resolve(user.id);
+    // BR-RT-04: no active membership 403, inactive tenant/no usable branch 403, no choice 409.
+    const active = await this.activeContext.resolve(user.id, session.id);
     if (!active.context) {
       throw new ForbiddenException('User has no branch assignment');
     }
@@ -98,6 +100,9 @@ export class GatewayService {
       throw new ForbiddenException('Tenant atau cabang tidak aktif');
     }
     const { tenantId, branchId } = active.context;
+    if (!branchId) {
+      throw new ActiveBranchRequiredException();
+    }
 
     // Strip only /api/v1 — service name stays in the path sent to downstream.
     // e.g. client: /api/v1/inventory/items → downstream: /inventory/items
