@@ -514,6 +514,22 @@ describe('Dynamic RBAC - real app + PostgreSQL', () => {
     expect(cisoMe.menus.map((m) => m.code)).toContain('platform');
   });
 
+  it('GW-PRM-01: catalog permissions are granted to templates; APOTEKER never gets *_default (KR-02)', async () => {
+    const rows = await ds.query(
+      `select r."code" as role, array_agg(p."code" order by p."code") as perms
+       from "role" r join "role_permission" rp on rp."role_id" = r."id" and rp."deleted_at" is null
+       join "permission" p on p."id" = rp."permission_id"
+       where r."scope" = 'TEMPLATE' and r."deleted_at" is null
+         and p."code" in ('inventory.item_price.manage_default','inventory.item_branch.manage','inventory.margin_setting.update_default','billing.setting.read','billing.setting.update')
+       group by r."code"`,
+    );
+    const byRole = Object.fromEntries(rows.map((r: any) => [r.role, r.perms]));
+    expect(byRole.OWNER).toHaveLength(5);
+    expect(byRole.ADMIN).toEqual(['billing.setting.read', 'inventory.item_branch.manage']);
+    expect(byRole.APOTEKER).toEqual(['billing.setting.read', 'inventory.item_branch.manage']);
+    expect(byRole.KASIR).toBeUndefined();
+  });
+
   it('AC-AU-02: a tenant actor only reads its own tenant audit rows', async () => {
     const result = await app.get(AuditService).list({ tenantId: tenantB }, await actor(owner));
     expect(result.items.length).toBeGreaterThan(0);
