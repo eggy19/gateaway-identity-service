@@ -388,16 +388,16 @@ describe('GatewayService', () => {
       expect(sign).not.toHaveBeenCalled();
     });
 
-    it('Zoro: double-encoded %2569nternal is decoded once only -> forwarded, not 404', async () => {
-      const { service, request } = setup();
-      const res = await service.forward(
-        makeReq('/api/v1/inventory/%2569nternal/x'),
-        user,
-        session,
-        'inventory',
-      );
-      expect(res.status).toBe(200);
-      expect(request.mock.calls[0][0].url).toBe('http://inv:3001/inventory/%2569nternal/x');
+    it.each([
+      '/api/v1/inventory/%2569nternal/x',
+      '/api/v1/inventory/master/%252e%252e/x',
+    ])('DF-03: double-encoded %s -> 400, not forwarded', async (url) => {
+      const { service, request, sign } = setup();
+      await expect(
+        service.forward(makeReq(url), user, session, 'inventory'),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(request).not.toHaveBeenCalled();
+      expect(sign).not.toHaveBeenCalled();
     });
 
     it.each([

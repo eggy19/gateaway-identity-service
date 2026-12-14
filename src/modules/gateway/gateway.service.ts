@@ -179,7 +179,8 @@ export class GatewayService {
       throw new BadRequestException('Invalid request path');
     }
 
-    if (segments.some((segment) => segment === '.' || segment === '..')) {
+    // DF-03: '%' left after one decode means double-encoding (e.g. %2569nternal) -> reject.
+    if (segments.some((segment) => segment === '.' || segment === '..' || segment.includes('%'))) {
       throw new BadRequestException('Invalid request path');
     }
 
