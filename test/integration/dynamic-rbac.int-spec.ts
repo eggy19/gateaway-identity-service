@@ -536,6 +536,26 @@ describe('Dynamic RBAC - real app + PostgreSQL', () => {
     expect(byRole.KASIR).toBeUndefined();
   });
 
+  it('GW-V1: void/reconcile/report permissions are granted to templates only; KASIR gets none', async () => {
+    const rows = await ds.query(
+      `select r."code" as role, array_agg(p."code" order by p."code") as perms
+       from "role" r join "role_permission" rp on rp."role_id" = r."id" and rp."deleted_at" is null
+       join "permission" p on p."id" = rp."permission_id"
+       where r."scope" = 'TEMPLATE' and r."deleted_at" is null
+         and p."code" in ('billing.sale.void','billing.sale.reconcile','billing.report.read')
+       group by r."code"`,
+    );
+    const byRole = Object.fromEntries(rows.map((r: any) => [r.role, r.perms]));
+    expect(byRole.OWNER).toHaveLength(3);
+    expect(byRole.APOTEKER).toHaveLength(3);
+    expect(byRole.ADMIN).toEqual(['billing.report.read']);
+    expect(byRole.KASIR).toBeUndefined();
+    const [menu] = await ds.query(
+      `select "route_path" from "platform_menu" where "code" = 'cashier_daily_report' and "is_active"`,
+    );
+    expect(menu.route_path).toBe('/cashier/daily-report');
+  });
+
   it('AC-AU-02: a tenant actor only reads its own tenant audit rows', async () => {
     const result = await app.get(AuditService).list({ tenantId: tenantB }, await actor(owner));
     expect(result.items.length).toBeGreaterThan(0);
