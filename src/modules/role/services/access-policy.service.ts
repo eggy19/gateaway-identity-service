@@ -127,6 +127,13 @@ export class AccessPolicyService {
     return members.filter((_, index) => visible[index]).map((member) => member.userId);
   }
 
+  /** A non-platform actor that is not `ALL_BRANCHES` (BR-BR-10 applies to it). */
+  async isBranchLimited(actor: ActorScope): Promise<boolean> {
+    if (actor.isPlatform) return false;
+    const mine = await this.tenantUserRepository.findByUser(actor.userId);
+    return mine?.branchAccessType !== BranchAccessType.All;
+  }
+
   /** Shared by manage (BR-BR-09) and view (BR-BR-10). A target without membership passes. */
   private async isTargetWithinActorBranches(actor: ActorScope, targetId: string): Promise<boolean> {
     if (actor.isPlatform) return true;

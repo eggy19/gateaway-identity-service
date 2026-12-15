@@ -14,6 +14,7 @@ import { AppModule } from '../../src/app.module';
 import { AUTH_INSTANCE } from '../../src/shared/auth/auth.tokens';
 import { MenuAudience } from '../../src/modules/role/enums/menu-audience.enum';
 import { PlatformMenuService } from '../../src/modules/role/services/platform-menu.service';
+import { AuditLogController } from '../../src/modules/audit/controllers/audit-log.controller';
 import { AuditService } from '../../src/modules/audit/services/audit.service';
 import { AuthController } from '../../src/modules/auth/controllers/auth.controller';
 import { AdminSessionService } from '../../src/modules/auth/services/admin-session.service';
@@ -621,5 +622,28 @@ describe('Dynamic RBAC - real app + PostgreSQL', () => {
     expect(onlyMine(ownerView.users)).toEqual([...mine].sort());
     expect(onlyMine(ownerView.sessions)).toEqual([...mine].sort());
     expect(onlyMine(ownerView.logins)).toEqual([...mine].sort());
+
+    // GW-USR-03: audit rows follow the same range; company-level rows are ALL/platform only.
+    const marker = `PB02-${tag}`;
+    for (const [type, id] of [
+      ['USER_ACCESS', inJda],
+      ['USER_ACCESS', inSmt],
+      ['USER_ACCESS', owner],
+      ['ROLE', role.KASIR],
+    ]) {
+      await q(
+        `insert into tenant_audit_log (tenant_id, actor_user_id, action, entity_type, entity_id)
+         values ($1, $2, $3, $4, $5)`,
+        [tenant, owner, marker, type, id],
+      );
+    }
+    const audit = app.get(AuditLogController);
+    const rows = async (a: ActorScope) =>
+      (await audit.findAll({ page: 1, limit: 100 } as any, a)).items
+        .filter((r) => r.action === marker)
+        .map((r) => `${r.entityType}:${r.entityId}`)
+        .sort();
+    expect(await rows(adminA)).toEqual([`USER_ACCESS:${inJda}`]);
+    expect(await rows(await actor(owner))).toHaveLength(4);
   });
 });

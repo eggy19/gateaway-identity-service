@@ -9,6 +9,8 @@ export interface AuditLogFilter {
   readonly entityType?: string;
   readonly entityId?: string;
   readonly actorUserId?: string;
+  /** Only user-entity rows (`USER_ACCESS`, the sole entity type whose id is a user) of these users. */
+  readonly userScope?: string[];
   readonly from?: Date;
   readonly to?: Date;
   readonly page: number;
@@ -36,6 +38,11 @@ export class TenantAuditLogRepository {
     if (filter.entityId) qb.andWhere('a.entityId = :entityId', { entityId: filter.entityId });
     if (filter.actorUserId) {
       qb.andWhere('a.actorUserId = :actorUserId', { actorUserId: filter.actorUserId });
+    }
+    if (filter.userScope) {
+      qb.andWhere(`a.entityType = 'USER_ACCESS' AND a.entityId IN (:...userScope)`, {
+        userScope: filter.userScope,
+      });
     }
     if (filter.from) qb.andWhere('a.createdAt >= :from', { from: filter.from });
     if (filter.to) qb.andWhere('a.createdAt <= :to', { to: filter.to });

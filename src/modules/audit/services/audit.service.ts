@@ -35,14 +35,19 @@ export class AuditService {
     );
   }
 
-  /** Own tenant only; the platform may filter by `tenantId` or see all (BR-AU-03). */
+  /**
+   * Own tenant only; the platform may filter by `tenantId` or see all (BR-AU-03). `userScope`
+   * (BR-BR-10) = the user ids a branch-limited actor may see: only user-entity rows of those
+   * users are returned, company-level rows are hidden; `null` = unrestricted.
+   */
   async list(
     query: AuditLogQueryDto,
     actor: ActorScope,
+    userScope: string[] | null = null,
   ): Promise<PaginatedResult<TenantAuditLogEntity>> {
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
-    if (!actor.isPlatform && !actor.tenantId) {
+    if ((!actor.isPlatform && !actor.tenantId) || userScope?.length === 0) {
       return buildPaginated([], 0, page, limit);
     }
     const [items, total] = await this.repository.findPage({
@@ -50,6 +55,7 @@ export class AuditService {
       entityType: query.entityType,
       entityId: query.entityId,
       actorUserId: query.actorUserId,
+      userScope: userScope ?? undefined,
       from: query.from ? new Date(query.from) : undefined,
       to: query.to ? new Date(query.to) : undefined,
       page,

@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AuditModule } from '../audit/audit.module';
+import { AuditLogController } from '../audit/controllers/audit-log.controller';
 import { BranchModule } from '../branch/branch.module';
 import { BranchController } from '../branch/controllers/branch.controller';
 import { RoleModule } from '../role/role.module';
@@ -18,7 +19,7 @@ import { UserAdminService } from './services/user-admin.service';
  */
 @Module({
   imports: [UserModule, BranchModule, TenantModule, RoleModule, AuditModule],
-  controllers: [TenantController, BranchController, UserController],
+  controllers: [TenantController, BranchController, UserController, AuditLogController],
   providers: [UserAdminService, UserAccessService, UserAccessWriter],
 })
 export class IdentityAdminModule {}
