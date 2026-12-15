@@ -4,7 +4,8 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import type { ActorScope } from '../../../shared/auth/actor-scope';
-import { AccessPolicyService } from './access-policy.service';
+import { BranchAccessType } from '../../user/enums/branch-access-type.enum';
+import { AccessPolicyService, BRANCH_SCOPE_FORBIDDEN } from './access-policy.service';
 
 describe('AccessPolicyService (BR-RL-03, BR-RL-06..08)', () => {
   const admin: ActorScope = {
@@ -24,6 +25,8 @@ describe('AccessPolicyService (BR-RL-03, BR-RL-06..08)', () => {
   let permissionRepository: { findByIds: jest.Mock };
   let roleRepository: { findPermissionsOfRole: jest.Mock };
   let policy: AccessPolicyService;
+  let memberships: Record<string, { id?: string; branchAccessType?: BranchAccessType }>;
+  let branchesOf: Record<string, string[]>;
 
   beforeEach(() => {
     userRoleRepository = {
@@ -33,12 +36,79 @@ describe('AccessPolicyService (BR-RL-03, BR-RL-06..08)', () => {
     };
     permissionRepository = { findByIds: jest.fn() };
     roleRepository = { findPermissionsOfRole: jest.fn().mockResolvedValue([]) };
+    // Default: admin ALL, so the pre-existing tests are not branch-restricted.
+    memberships = { adm: { branchAccessType: BranchAccessType.All }, target: { id: 'tm' } };
+    branchesOf = {};
     policy = new AccessPolicyService(
       { lockByIds: jest.fn() } as never,
       userRoleRepository as never,
       permissionRepository as never,
       roleRepository as never,
+      { findByUser: jest.fn((id: string) => Promise.resolve(memberships[id] ?? null)) } as never,
+      {
+        effectiveBranches: jest.fn((m: { id: string }) =>
+          Promise.resolve((branchesOf[m.id] ?? []).map((id) => ({ id }))),
+        ),
+      } as never,
     );
+  });
+
+  describe('assertCanManageUser branch scope (PB-01, BR-BR-09)', () => {
+    const setup = (actorType: BranchAccessType, targetType: BranchAccessType) => {
+      memberships = {
+        adm: { id: 'am', branchAccessType: actorType },
+        target: { id: 'tm', branchAccessType: targetType },
+      };
+    };
+
+    it('SINGLE actor vs target in another branch -> 403', async () => {
+      setup(BranchAccessType.Single, BranchAccessType.Single);
+      branchesOf = { am: ['JDA'], tm: ['SMT'] };
+      await expect(policy.assertCanManageUser(admin, 'target', 'tA')).rejects.toThrow(
+        BRANCH_SCOPE_FORBIDDEN,
+      );
+    });
+
+    it('SINGLE actor vs ALL target (owner) -> 403', async () => {
+      setup(BranchAccessType.Single, BranchAccessType.All);
+      branchesOf = { am: ['JDA'], tm: ['JDA', 'SMT'] };
+      await expect(policy.assertCanManageUser(admin, 'target', 'tA')).rejects.toThrow(
+        BRANCH_SCOPE_FORBIDDEN,
+      );
+    });
+
+    it('MULTIPLE actor vs target whose branches are a subset -> allowed; partly outside -> 403', async () => {
+      setup(BranchAccessType.Multiple, BranchAccessType.Single);
+      branchesOf = { am: ['JDA', 'SMT'], tm: ['SMT'] };
+      await expect(policy.assertCanManageUser(admin, 'target', 'tA')).resolves.toBeUndefined();
+      setup(BranchAccessType.Multiple, BranchAccessType.Multiple);
+      branchesOf = { am: ['JDA', 'SMT'], tm: ['SMT', 'BKS'] };
+      await expect(policy.assertCanManageUser(admin, 'target', 'tA')).rejects.toThrow(
+        BRANCH_SCOPE_FORBIDDEN,
+      );
+    });
+
+    it('actor without membership -> 403', async () => {
+      memberships = { target: { id: 'tm', branchAccessType: BranchAccessType.Single } };
+      await expect(policy.assertCanManageUser(admin, 'target', 'tA')).rejects.toThrow(
+        BRANCH_SCOPE_FORBIDDEN,
+      );
+    });
+
+    it('target with no effective branch: SINGLE actor 403, ALL actor allowed', async () => {
+      setup(BranchAccessType.Single, BranchAccessType.Single);
+      branchesOf = { am: ['JDA'], tm: [] };
+      await expect(policy.assertCanManageUser(admin, 'target', 'tA')).rejects.toThrow(
+        BRANCH_SCOPE_FORBIDDEN,
+      );
+      setup(BranchAccessType.All, BranchAccessType.Single);
+      await expect(policy.assertCanManageUser(admin, 'target', 'tA')).resolves.toBeUndefined();
+    });
+
+    it('ALL actor is unrestricted, even over an ALL target', async () => {
+      setup(BranchAccessType.All, BranchAccessType.All);
+      await expect(policy.assertCanManageUser(admin, 'target', 'tA')).resolves.toBeUndefined();
+    });
   });
 
   it('assertCanGrant: identity.* must be held, operational permissions are free, platform exempt', () => {

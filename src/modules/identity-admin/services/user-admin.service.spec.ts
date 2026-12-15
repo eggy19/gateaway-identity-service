@@ -30,6 +30,7 @@ describe('UserAdminService (Dynamic RBAC BR-RL-06/08)', () => {
     findByIdOrThrow: jest.Mock;
     updateStatus: jest.Mock;
     findDetail: jest.Mock;
+    updateProfile: jest.Mock;
   };
   let userSecurityService: { unlock: jest.Mock };
   let tenantUserRepository: { findByUser: jest.Mock };
@@ -46,6 +47,7 @@ describe('UserAdminService (Dynamic RBAC BR-RL-06/08)', () => {
       findByIdOrThrow: jest.fn().mockResolvedValue({ id: 'target', status: UserStatus.Active }),
       updateStatus: jest.fn().mockResolvedValue({ id: 'target' }),
       findDetail: jest.fn().mockResolvedValue({ detail: true }),
+      updateProfile: jest.fn().mockResolvedValue({ id: 'target' }),
     };
     userSecurityService = { unlock: jest.fn() };
     tenantUserRepository = { findByUser: jest.fn().mockResolvedValue({ tenantId: 'tA' }) };
@@ -105,6 +107,15 @@ describe('UserAdminService (Dynamic RBAC BR-RL-06/08)', () => {
     await service.updateStatus('target', active, adminA);
     expect(policy.lockTenant).not.toHaveBeenCalled();
     expect(userService.updateStatus).toHaveBeenCalledWith('target', active);
+  });
+
+  it('updateProfile checks the target for others (403) but not for oneself', async () => {
+    policy.assertCanManageUser.mockRejectedValue(new ForbiddenException());
+    await expect(service.updateProfile('target', { name: 'x' }, adminA)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    expect(userService.updateProfile).not.toHaveBeenCalled();
+    await expect(service.updateProfile('adm', { name: 'x' }, adminA)).resolves.toBeDefined();
   });
 
   it('unlock checks the target and returns the detail', async () => {

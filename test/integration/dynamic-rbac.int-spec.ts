@@ -17,6 +17,7 @@ import { PlatformMenuService } from '../../src/modules/role/services/platform-me
 import { AuditService } from '../../src/modules/audit/services/audit.service';
 import { AuthController } from '../../src/modules/auth/controllers/auth.controller';
 import { GatewayService } from '../../src/modules/gateway/gateway.service';
+import { UserAdminService } from '../../src/modules/identity-admin/services/user-admin.service';
 import { UserAccessService } from '../../src/modules/identity-admin/services/user-access.service';
 import { RoleStatus } from '../../src/modules/role/enums/role-status.enum';
 import { ActiveContextService } from '../../src/modules/role/services/active-context.service';
@@ -24,6 +25,7 @@ import { PlatformPermissionService } from '../../src/modules/role/services/platf
 import { RoleService } from '../../src/modules/role/services/role.service';
 import { RoleTemplateService } from '../../src/modules/role/services/role-template.service';
 import { TenantController } from '../../src/modules/tenant/controllers/tenant.controller';
+import { TenantUserStatus } from '../../src/modules/user/enums/tenant-user-status.enum';
 import { BranchAccessType } from '../../src/modules/user/enums/branch-access-type.enum';
 import { ActorScope, buildActorScope } from '../../src/shared/auth/actor-scope';
 
@@ -534,5 +536,34 @@ describe('Dynamic RBAC - real app + PostgreSQL', () => {
     const result = await app.get(AuditService).list({ tenantId: tenantB }, await actor(owner));
     expect(result.items.length).toBeGreaterThan(0);
     expect(result.items.every((row) => row.tenantId === tenant)).toBe(true);
+  });
+
+  it('PB-01: a branch-limited admin manages only users inside its own branches', async () => {
+    const admin = await mkMember('Admin JDA', tenant, role.ADMIN, BranchAccessType.Single, [jda]);
+    const inJda = await mkMember('Kasir JDA', tenant, role.KASIR, BranchAccessType.Single, [jda]);
+    const adminMulti = await mkMember('Admin 2', tenant, role.ADMIN, BranchAccessType.Multiple, [
+      jda,
+      smt,
+    ]);
+    for (const id of [kasir, admin, inJda]) {
+      await q(`insert into user_security (user_id) values ($1)`, [id]); // unlock needs the row
+    }
+    const adminA = await actor(admin);
+    const users = app.get(UserAdminService);
+    await expect(users.unlock(kasir, adminA)).rejects.toMatchObject({ status: 403 }); // SMT only
+    await expect(users.unlock(owner, adminA)).rejects.toMatchObject({ status: 403 }); // ALL
+    await expect(
+      access.updateAccess(
+        kasir,
+        { roleId: role.KASIR, branchAccessType: BranchAccessType.Single, branchIds: [jda] },
+        adminA,
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(
+      access.updateMembershipStatus(kasir, { status: TenantUserStatus.Inactive }, adminA),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(users.unlock(inJda, adminA)).resolves.toBeDefined();
+    await expect(users.unlock(kasir, await actor(adminMulti))).resolves.toBeDefined();
+    await expect(users.unlock(inJda, await actor(owner))).resolves.toBeDefined(); // ALL actor
   });
 });

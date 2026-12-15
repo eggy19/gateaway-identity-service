@@ -3,6 +3,7 @@ import { DataSource } from 'typeorm';
 import { ActorScope } from '../../../shared/auth/actor-scope';
 import { UserEntity } from '../../../shared/auth/entities/user.entity';
 import { AccessPolicyService } from '../../role/services/access-policy.service';
+import { UpdateUserDto } from '../../user/dto/update-user.dto';
 import { UpdateUserStatusDto } from '../../user/dto/update-user-status.dto';
 import { UserStatus } from '../../user/enums/user-status.enum';
 import { UserDetailContext } from '../../user/interfaces/user-context.interface';
@@ -48,6 +49,16 @@ export class UserAdminService {
       await this.policy.assertAccessManagerRemains(membership.tenantId, manager);
     });
     return this.userService.findByIdOrThrow(id);
+  }
+
+  /** PUT /users/:id: same 403 rules as status/unlock (PB-01); editing oneself stays free. */
+  async updateProfile(id: string, dto: UpdateUserDto, actor: ActorScope): Promise<UserEntity> {
+    await this.userService.findByIdInScopeOrThrow(id, actor);
+    if (id !== actor.userId) {
+      const membership = await this.tenantUserRepository.findByUser(id);
+      await this.policy.assertCanManageUser(actor, id, membership?.tenantId ?? null);
+    }
+    return this.userService.updateProfile(id, dto, actor);
   }
 
   async unlock(id: string, actor: ActorScope): Promise<UserDetailContext> {

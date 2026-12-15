@@ -61,7 +61,7 @@ export class UserController {
     @Body() dto: UpdateUserDto,
     @Actor() actor: ActorScope,
   ): Promise<UserResponseDto> {
-    const user = await this.userService.updateProfile(id, dto, actor);
+    const user = await this.userAdminService.updateProfile(id, dto, actor);
     return UserMapper.toResponse(user);
   }
 

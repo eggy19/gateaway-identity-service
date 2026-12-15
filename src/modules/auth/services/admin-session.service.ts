@@ -2,6 +2,7 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { ActorScope } from '../../../shared/auth/actor-scope';
 import { SessionRepository } from '../../../shared/auth/repositories/session.repository';
 import { buildPaginated, PaginatedResult } from '../../../shared/responses/paginated';
+import { AccessPolicyService } from '../../role/services/access-policy.service';
 import { UserService } from '../../user/services/user.service';
 import { AdminSessionQueryDto } from '../dto/admin-session-query.dto';
 import { AdminSessionResponseDto } from '../dto/admin-session-response.dto';
@@ -19,6 +20,7 @@ export class AdminSessionService {
   constructor(
     private readonly sessionRepository: SessionRepository,
     private readonly userService: UserService,
+    private readonly policy: AccessPolicyService,
   ) {}
 
   async list(
@@ -60,6 +62,10 @@ export class AdminSessionService {
     // A session of a user outside the actor's tenant is reported as missing (BR-D1C-05).
     if (!session || !(await this.userService.isUserInScope(session.userId, actor))) {
       throw new NotFoundException('Session not found');
+    }
+    // PB-01 (branch part only: revoking a session needs no identity.* anti-escalation); own session stays free.
+    if (session.userId !== actor.userId) {
+      await this.policy.assertTargetWithinActorBranches(actor, session.userId);
     }
     await this.sessionRepository.deleteById(sessionId);
     this.logger.log(`Admin revoked session ${sessionId} of user ${session.userId}`);

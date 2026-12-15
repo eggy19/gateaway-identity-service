@@ -1,4 +1,4 @@
-import { NotFoundException } from '@nestjs/common';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import type { ActorScope } from '../../../shared/auth/actor-scope';
 import { SessionEntity } from '../../../shared/auth/entities/session.entity';
 import { SessionRepository } from '../../../shared/auth/repositories/session.repository';
@@ -13,6 +13,7 @@ describe('AdminSessionService', () => {
   let userService: jest.Mocked<
     Pick<UserService, 'findByIds' | 'findUserIdsInScope' | 'isUserInScope'>
   >;
+  let policy: { assertTargetWithinActorBranches: jest.Mock };
   let service: AdminSessionService;
 
   const platform: ActorScope = {
@@ -52,10 +53,30 @@ describe('AdminSessionService', () => {
       findUserIdsInScope: jest.fn().mockResolvedValue(null),
       isUserInScope: jest.fn().mockResolvedValue(true),
     };
+    policy = { assertTargetWithinActorBranches: jest.fn() };
     service = new AdminSessionService(
       sessionRepository as unknown as SessionRepository,
       userService as unknown as UserService,
+      policy as never,
     );
+  });
+
+  it('PB-01: revoke is 403 for a user outside the actor branches, 200 inside, own session free', async () => {
+    sessionRepository.findById.mockResolvedValue(buildSession());
+    policy.assertTargetWithinActorBranches.mockRejectedValueOnce(new ForbiddenException());
+    await expect(service.revoke('session-1', tenantAdmin)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    expect(sessionRepository.deleteById).not.toHaveBeenCalled();
+
+    await service.revoke('session-1', tenantAdmin);
+    expect(policy.assertTargetWithinActorBranches).toHaveBeenLastCalledWith(tenantAdmin, 'user-1');
+    expect(sessionRepository.deleteById).toHaveBeenCalledWith('session-1');
+
+    policy.assertTargetWithinActorBranches.mockClear();
+    sessionRepository.findById.mockResolvedValue(buildSession({ userId: 'admin-1' }));
+    await service.revoke('session-1', tenantAdmin);
+    expect(policy.assertTargetWithinActorBranches).not.toHaveBeenCalled();
   });
 
   it('lists sessions enriched with user info and flags the current session', async () => {
