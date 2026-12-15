@@ -10,10 +10,8 @@ describe('AdminSessionService', () => {
   let sessionRepository: jest.Mocked<
     Pick<SessionRepository, 'findAllPaginated' | 'findById' | 'deleteById'>
   >;
-  let userService: jest.Mocked<
-    Pick<UserService, 'findByIds' | 'findUserIdsInScope' | 'isUserInScope'>
-  >;
-  let policy: { assertTargetWithinActorBranches: jest.Mock };
+  let userService: jest.Mocked<Pick<UserService, 'findByIds' | 'isUserInScope'>>;
+  let policy: { assertTargetWithinActorBranches: jest.Mock; findViewableUserIds: jest.Mock };
   let service: AdminSessionService;
 
   const platform: ActorScope = {
@@ -50,10 +48,12 @@ describe('AdminSessionService', () => {
     };
     userService = {
       findByIds: jest.fn().mockResolvedValue([]),
-      findUserIdsInScope: jest.fn().mockResolvedValue(null),
       isUserInScope: jest.fn().mockResolvedValue(true),
     };
-    policy = { assertTargetWithinActorBranches: jest.fn() };
+    policy = {
+      assertTargetWithinActorBranches: jest.fn(),
+      findViewableUserIds: jest.fn().mockResolvedValue(null),
+    };
     service = new AdminSessionService(
       sessionRepository as unknown as SessionRepository,
       userService as unknown as UserService,
@@ -121,12 +121,12 @@ describe('AdminSessionService', () => {
   });
 
   it('restricts a non-platform actor to the users of their tenant (AC-D1C-01)', async () => {
-    userService.findUserIdsInScope.mockResolvedValue(['user-1', 'user-2']);
+    policy.findViewableUserIds.mockResolvedValue(['user-1', 'user-2']);
     sessionRepository.findAllPaginated.mockResolvedValue([[], 0]);
 
     await service.list(new AdminSessionQueryDto(), 'session-x', tenantAdmin);
 
-    expect(userService.findUserIdsInScope).toHaveBeenCalledWith(tenantAdmin);
+    expect(policy.findViewableUserIds).toHaveBeenCalledWith(tenantAdmin);
     expect(sessionRepository.findAllPaginated).toHaveBeenCalledWith(
       { userId: undefined, userIds: ['user-1', 'user-2'], activeOnly: true },
       1,
@@ -135,7 +135,7 @@ describe('AdminSessionService', () => {
   });
 
   it('returns an empty page without querying when userId filter is outside the tenant', async () => {
-    userService.findUserIdsInScope.mockResolvedValue(['user-1']);
+    policy.findViewableUserIds.mockResolvedValue(['user-1']);
     const query = Object.assign(new AdminSessionQueryDto(), { userId: 'user-of-tenant-B' });
 
     const result = await service.list(query, 'session-x', tenantAdmin);
@@ -146,7 +146,7 @@ describe('AdminSessionService', () => {
   });
 
   it('returns an empty page when the tenant has no users', async () => {
-    userService.findUserIdsInScope.mockResolvedValue([]);
+    policy.findViewableUserIds.mockResolvedValue([]);
 
     const result = await service.list(new AdminSessionQueryDto(), 'session-x', tenantAdmin);
 

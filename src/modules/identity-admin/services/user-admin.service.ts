@@ -6,7 +6,7 @@ import { AccessPolicyService } from '../../role/services/access-policy.service';
 import { UpdateUserDto } from '../../user/dto/update-user.dto';
 import { UpdateUserStatusDto } from '../../user/dto/update-user-status.dto';
 import { UserStatus } from '../../user/enums/user-status.enum';
-import { UserDetailContext } from '../../user/interfaces/user-context.interface';
+import { UserDetailContext, UserWithContext } from '../../user/interfaces/user-context.interface';
 import { TenantUserRepository } from '../../user/repositories/tenant-user.repository';
 import { UserSecurityService } from '../../user/services/user-security.service';
 import { UserService } from '../../user/services/user.service';
@@ -25,6 +25,18 @@ export class UserAdminService {
     private readonly policy: AccessPolicyService,
     private readonly dataSource: DataSource,
   ) {}
+
+  /** GET /users: only users the actor may see (BR-BR-10). */
+  async list(actor: ActorScope): Promise<UserWithContext[]> {
+    return this.userService.findAllWithContext(actor, await this.policy.findViewableUserIds(actor));
+  }
+
+  /** GET /users/:id: outside tenant or branch range = 404 (BR-BR-10). */
+  async detail(id: string, actor: ActorScope): Promise<UserDetailContext> {
+    await this.userService.findByIdInScopeOrThrow(id, actor);
+    await this.policy.assertCanView(actor, id);
+    return this.userService.findDetail(id, actor);
+  }
 
   async updateStatus(id: string, dto: UpdateUserStatusDto, actor: ActorScope): Promise<UserEntity> {
     await this.userService.findByIdInScopeOrThrow(id, actor);

@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import type { ActorScope } from '../../../shared/auth/actor-scope';
 import { buildPaginated, PaginatedResult } from '../../../shared/responses/paginated';
 import { BranchService } from '../../branch/services/branch.service';
+import { AccessPolicyService } from '../../role/services/access-policy.service';
 import { TenantService } from '../../tenant/services/tenant.service';
 import { UserService } from '../../user/services/user.service';
 import { LoginHistoryQueryDto } from '../dto/login-history-query.dto';
@@ -20,6 +21,7 @@ export class LoginHistoryService {
     private readonly userService: UserService,
     private readonly tenantService: TenantService,
     private readonly branchService: BranchService,
+    private readonly policy: AccessPolicyService,
   ) {}
 
   async search(
@@ -34,18 +36,23 @@ export class LoginHistoryService {
     if (!actor.isPlatform && !actor.tenantId) {
       return buildPaginated([], 0, page, limit);
     }
+    // BR-BR-10: SINGLE/MULTIPLE actors see only users in their branch range (null = unrestricted).
+    const userIds = (await this.policy.findViewableUserIds(actor)) ?? undefined;
+    if (userIds?.length === 0) {
+      return buildPaginated([], 0, page, limit);
+    }
 
     const [entities, total] = await this.loginHistoryRepository.search(
-      this.buildFilters(query, actor),
+      { ...this.buildFilters(query, actor), userIds },
       page,
       limit,
     );
 
-    const userIds = [
+    const rowUserIds = [
       ...new Set(entities.map((entity) => entity.userId).filter((id): id is string => !!id)),
     ];
     const [users, tenants, branches] = await Promise.all([
-      this.userService.findByIds(userIds),
+      this.userService.findByIds(rowUserIds),
       this.tenantService.findAll(),
       this.branchService.findAll(),
     ]);

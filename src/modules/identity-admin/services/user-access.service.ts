@@ -92,7 +92,15 @@ export class UserAccessService {
     });
   }
 
+  /** GET /users/:id/access: outside the actor's branch range = 404 (BR-BR-10). */
   async getAccess(userId: string, actor: ActorScope): Promise<UserAccessView> {
+    await this.userService.findByIdInScopeOrThrow(userId, actor);
+    await this.policy.assertCanView(actor, userId);
+    return this.accessOf(userId, actor);
+  }
+
+  /** Also the response of access writes: a write may legitimately move the target out of view. */
+  private async accessOf(userId: string, actor: ActorScope): Promise<UserAccessView> {
     const membership = await this.membershipInScopeOrThrow(userId, actor);
     const [assignment, effective] = await Promise.all([
       this.userRoleRepository.findLiveTenantAssignment(userId, membership.tenantId),
@@ -144,7 +152,7 @@ export class UserAccessService {
       const after = await this.writer.snapshot(userId, tenantId, manager);
       await this.audit('USER_ACCESS_CHANGED', tenantId, userId, before, after, actor, manager);
     });
-    return this.getAccess(userId, actor);
+    return this.accessOf(userId, actor);
   }
 
   /** BR-BR-08: an inactive membership grants no branch and no tenant permission. */
@@ -173,7 +181,7 @@ export class UserAccessService {
         manager,
       );
     });
-    return this.getAccess(userId, actor);
+    return this.accessOf(userId, actor);
   }
 
   /** Tenant lock first, then a fresh membership read and the BR-RL-08 target check. */

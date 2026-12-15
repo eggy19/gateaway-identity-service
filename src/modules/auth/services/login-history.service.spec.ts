@@ -13,6 +13,7 @@ describe('LoginHistoryService', () => {
   let userService: jest.Mocked<Pick<UserService, 'findByIds'>>;
   let tenantService: jest.Mocked<Pick<TenantService, 'findAll'>>;
   let branchService: jest.Mocked<Pick<BranchService, 'findAll'>>;
+  let policy: { findViewableUserIds: jest.Mock };
   let service: LoginHistoryService;
 
   const platform: ActorScope = {
@@ -49,12 +50,25 @@ describe('LoginHistoryService', () => {
     userService = { findByIds: jest.fn().mockResolvedValue([]) };
     tenantService = { findAll: jest.fn().mockResolvedValue([]) };
     branchService = { findAll: jest.fn().mockResolvedValue([]) };
+    policy = { findViewableUserIds: jest.fn().mockResolvedValue(null) };
     service = new LoginHistoryService(
       repository as unknown as LoginHistoryRepository,
       userService as unknown as UserService,
       tenantService as unknown as TenantService,
       branchService as unknown as BranchService,
+      policy as never,
     );
+  });
+
+  it('BR-BR-10: restricts the search to the viewable users, empty range skips the query', async () => {
+    policy.findViewableUserIds.mockResolvedValue(['u1', 'u2']);
+    await service.search(new LoginHistoryQueryDto(), tenantAdmin);
+    expect(repository.search.mock.calls[0][0].userIds).toEqual(['u1', 'u2']);
+
+    policy.findViewableUserIds.mockResolvedValue([]);
+    const result = await service.search(new LoginHistoryQueryDto(), tenantAdmin);
+    expect(result.meta.total).toBe(0);
+    expect(repository.search).toHaveBeenCalledTimes(1);
   });
 
   it('enriches rows with user, tenant and branch names', async () => {

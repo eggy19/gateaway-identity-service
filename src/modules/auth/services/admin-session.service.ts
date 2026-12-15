@@ -32,8 +32,8 @@ export class AdminSessionService {
     const limit = query.limit ?? 20;
     const activeOnly = query.activeOnly !== 'false';
 
-    // Non-platform actors only see sessions of users in their tenant (BR-D1C-02).
-    const scopeUserIds = await this.userService.findUserIdsInScope(actor);
+    // Non-platform actors only see sessions of users in their tenant and branch range (BR-D1C-02, BR-BR-10).
+    const scopeUserIds = await this.policy.findViewableUserIds(actor);
     if (
       scopeUserIds &&
       (scopeUserIds.length === 0 || (query.userId && !scopeUserIds.includes(query.userId)))

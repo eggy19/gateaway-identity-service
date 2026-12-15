@@ -118,6 +118,21 @@ describe('UserAdminService (Dynamic RBAC BR-RL-06/08)', () => {
     await expect(service.updateProfile('adm', { name: 'x' }, adminA)).resolves.toBeDefined();
   });
 
+  it('BR-BR-10: list passes the viewable ids; detail is 404 outside the branch range', async () => {
+    const findAllWithContext = jest.fn().mockResolvedValue(['row']);
+    Object.assign(userService, { findAllWithContext });
+    Object.assign(policy, {
+      findViewableUserIds: jest.fn().mockResolvedValue(['adm', 'jda']),
+      assertCanView: jest.fn().mockRejectedValueOnce(new NotFoundException()),
+    });
+    await expect(service.list(adminA)).resolves.toEqual(['row']);
+    expect(findAllWithContext).toHaveBeenCalledWith(adminA, ['adm', 'jda']);
+
+    await expect(service.detail('owner', adminA)).rejects.toBeInstanceOf(NotFoundException);
+    expect(userService.findDetail).not.toHaveBeenCalled();
+    await expect(service.detail('jda', adminA)).resolves.toEqual({ detail: true });
+  });
+
   it('unlock checks the target and returns the detail', async () => {
     await expect(service.unlock('target', adminA)).resolves.toEqual({ detail: true });
     expect(policy.assertCanManageUser).toHaveBeenCalledWith(adminA, 'target', 'tA');

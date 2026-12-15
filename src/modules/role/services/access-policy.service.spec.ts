@@ -1,6 +1,7 @@
 import {
   ConflictException,
   ForbiddenException,
+  NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import type { ActorScope } from '../../../shared/auth/actor-scope';
@@ -44,7 +45,12 @@ describe('AccessPolicyService (BR-RL-03, BR-RL-06..08)', () => {
       userRoleRepository as never,
       permissionRepository as never,
       roleRepository as never,
-      { findByUser: jest.fn((id: string) => Promise.resolve(memberships[id] ?? null)) } as never,
+      {
+        findByUser: jest.fn((id: string) => Promise.resolve(memberships[id] ?? null)),
+        findByTenant: jest.fn(() =>
+          Promise.resolve(Object.entries(memberships).map(([userId, m]) => ({ ...m, userId }))),
+        ),
+      } as never,
       {
         effectiveBranches: jest.fn((m: { id: string }) =>
           Promise.resolve((branchesOf[m.id] ?? []).map((id) => ({ id }))),
@@ -108,6 +114,58 @@ describe('AccessPolicyService (BR-RL-03, BR-RL-06..08)', () => {
     it('ALL actor is unrestricted, even over an ALL target', async () => {
       setup(BranchAccessType.All, BranchAccessType.All);
       await expect(policy.assertCanManageUser(admin, 'target', 'tA')).resolves.toBeUndefined();
+    });
+  });
+
+  describe('view scope (PB-02, BR-BR-10)', () => {
+    const S = BranchAccessType.Single;
+    const M = BranchAccessType.Multiple;
+    const A = BranchAccessType.All;
+    beforeEach(() => {
+      memberships = {
+        adm: { id: 'am', branchAccessType: S },
+        jda: { id: 'jm', branchAccessType: S },
+        smt: { id: 'sm', branchAccessType: S },
+        both: { id: 'bm', branchAccessType: M },
+        owner: { id: 'om', branchAccessType: A },
+        none: { id: 'nm', branchAccessType: S },
+      };
+      branchesOf = {
+        am: ['JDA'],
+        jm: ['JDA'],
+        sm: ['SMT'],
+        bm: ['JDA', 'SMT'],
+        om: ['JDA', 'SMT'],
+        nm: [],
+      };
+    });
+
+    it('SINGLE actor lists only the target inside its branch (and itself)', async () => {
+      await expect(policy.findViewableUserIds(admin)).resolves.toEqual(['adm', 'jda']);
+    });
+
+    it('MULTIPLE actor lists subsets, never ALL targets or targets without branch', async () => {
+      memberships.adm = { id: 'am', branchAccessType: M };
+      branchesOf.am = ['JDA', 'SMT'];
+      await expect(policy.findViewableUserIds(admin)).resolves.toEqual([
+        'adm',
+        'jda',
+        'smt',
+        'both',
+      ]);
+    });
+
+    it('ALL actor sees every member of the tenant, platform is unrestricted', async () => {
+      memberships.adm = { id: 'am', branchAccessType: A };
+      await expect(policy.findViewableUserIds(admin)).resolves.toHaveLength(6);
+      await expect(policy.findViewableUserIds(platform)).resolves.toBeNull();
+    });
+
+    it('assertCanView: out of range / ALL target = 404, self and in-range pass', async () => {
+      await expect(policy.assertCanView(admin, 'jda')).resolves.toBeUndefined();
+      await expect(policy.assertCanView(admin, 'adm')).resolves.toBeUndefined();
+      await expect(policy.assertCanView(admin, 'smt')).rejects.toBeInstanceOf(NotFoundException);
+      await expect(policy.assertCanView(admin, 'owner')).rejects.toBeInstanceOf(NotFoundException);
     });
   });
 

@@ -6,6 +6,8 @@ import { LoginResult } from '../enums/login-result.enum';
 
 export interface LoginHistoryFilters {
   readonly userId?: string;
+  /** Restricts to these users (branch range, BR-BR-10); combined with `userId` by AND. */
+  readonly userIds?: string[];
   readonly tenantId?: string;
   readonly branchId?: string;
   readonly loginResult?: LoginResult;
@@ -45,6 +47,9 @@ export class LoginHistoryRepository {
     const qb = this.repository.createQueryBuilder('history');
     if (filters.userId) {
       qb.andWhere('history.userId = :userId', { userId: filters.userId });
+    }
+    if (filters.userIds) {
+      qb.andWhere('history.userId IN (:...userIds)', { userIds: filters.userIds });
     }
     if (filters.tenantId) {
       qb.andWhere('history.tenantId = :tenantId', { tenantId: filters.tenantId });

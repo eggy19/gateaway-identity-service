@@ -112,14 +112,6 @@ export class UserService {
     return user;
   }
 
-  /** Ids of users in the actor's tenant, or `null` for the platform (no restriction). */
-  async findUserIdsInScope(actor: ActorScope): Promise<string[] | null> {
-    if (actor.isPlatform) return null;
-    if (!actor.tenantId) return [];
-    const members = await this.tenantUserRepository.findByTenant(actor.tenantId);
-    return members.map((member) => member.userId);
-  }
-
   findAll(): Promise<UserEntity[]> {
     return this.userRepository.findAll();
   }
@@ -132,8 +124,12 @@ export class UserService {
    * Admin list: every user joined in memory with its security state, tenant (membership) and
    * first scope branch (`null` for ALL_BRANCHES). Branch and tenant names are resolved through
    * their owning services (module-ownership rule), not by cross-module joins.
+   * `viewableUserIds` (BR-BR-10) further restricts the list; `null` = no extra restriction.
    */
-  async findAllWithContext(actor: ActorScope): Promise<UserWithContext[]> {
+  async findAllWithContext(
+    actor: ActorScope,
+    viewableUserIds: string[] | null = null,
+  ): Promise<UserWithContext[]> {
     const [allUsers, members, allAssignments, securities, branches, tenants] = await Promise.all([
       this.userRepository.findAll(),
       this.tenantUserRepository.findAll(),
@@ -156,9 +152,12 @@ export class UserService {
       assignmentsByUser.set(assignment.userId, list);
     }
     // Non-platform actors only see members of their tenant (BR-D1C-02).
-    const users = actor.isPlatform
-      ? allUsers
-      : allUsers.filter((user) => memberByUser.get(user.id)?.tenantId === actor.tenantId);
+    const viewable = viewableUserIds && new Set(viewableUserIds);
+    const users = (
+      actor.isPlatform
+        ? allUsers
+        : allUsers.filter((user) => memberByUser.get(user.id)?.tenantId === actor.tenantId)
+    ).filter((user) => !viewable || viewable.has(user.id));
 
     return users.map((user) => {
       const first = assignmentsByUser.get(user.id)?.[0];

@@ -29,7 +29,7 @@ export class UserController {
   @Get()
   @RequirePermission('identity.user.read')
   async findAll(@Actor() actor: ActorScope): Promise<UserListItemResponseDto[]> {
-    const contexts = await this.userService.findAllWithContext(actor);
+    const contexts = await this.userAdminService.list(actor);
     return UserMapper.toListItemList(contexts);
   }
 
@@ -39,7 +39,7 @@ export class UserController {
     @Param('id', ParseUUIDPipe) id: string,
     @Actor() actor: ActorScope,
   ): Promise<UserDetailResponseDto> {
-    const detail = await this.userService.findDetail(id, actor);
+    const detail = await this.userAdminService.detail(id, actor);
     return UserMapper.toDetail(detail);
   }
 

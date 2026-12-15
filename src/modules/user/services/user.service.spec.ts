@@ -159,11 +159,6 @@ describe('UserService tenant scope (membership based, Dynamic RBAC BR-BR-01)', (
     });
   });
 
-  it('findUserIdsInScope is null for the platform and the tenant members otherwise', async () => {
-    await expect(service.findUserIdsInScope(platform)).resolves.toBeNull();
-    await expect(service.findUserIdsInScope(adminA)).resolves.toEqual(['uA', 'uOwner']);
-  });
-
   it('login context = membership tenant, branch null for ALL_BRANCHES', async () => {
     await expect(service.getPrimaryBranchContext('uOwner')).resolves.toEqual({
       tenantId: 'tA',

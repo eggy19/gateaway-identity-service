@@ -16,6 +16,8 @@ import { MenuAudience } from '../../src/modules/role/enums/menu-audience.enum';
 import { PlatformMenuService } from '../../src/modules/role/services/platform-menu.service';
 import { AuditService } from '../../src/modules/audit/services/audit.service';
 import { AuthController } from '../../src/modules/auth/controllers/auth.controller';
+import { AdminSessionService } from '../../src/modules/auth/services/admin-session.service';
+import { LoginHistoryService } from '../../src/modules/auth/services/login-history.service';
 import { GatewayService } from '../../src/modules/gateway/gateway.service';
 import { UserAdminService } from '../../src/modules/identity-admin/services/user-admin.service';
 import { UserAccessService } from '../../src/modules/identity-admin/services/user-access.service';
@@ -192,6 +194,7 @@ describe('Dynamic RBAC - real app + PostgreSQL', () => {
         platformIds,
       ]);
       await q(`delete from platform_menu where id = any($1::uuid[])`, [platformIds]);
+      await q(`delete from login_history where tenant_id = any($1::uuid[])`, [tenantIds]);
       await q(`delete from user_security where user_id = any($1::uuid[])`, [userIds]);
       await q(`delete from "session" where "userId" = any($1::uuid[])`, [userIds]);
       await q(`delete from user_role where user_id = any($1::uuid[])`, [userIds]);
@@ -565,5 +568,58 @@ describe('Dynamic RBAC - real app + PostgreSQL', () => {
     await expect(users.unlock(inJda, adminA)).resolves.toBeDefined();
     await expect(users.unlock(kasir, await actor(adminMulti))).resolves.toBeDefined();
     await expect(users.unlock(inJda, await actor(owner))).resolves.toBeDefined(); // ALL actor
+  });
+
+  it('PB-02: a branch-limited admin only sees users, sessions and logins inside its own branches', async () => {
+    const admin = await mkMember('Admin V', tenant, role.ADMIN, BranchAccessType.Single, [jda]);
+    const inJda = await mkMember('Kasir V', tenant, role.KASIR, BranchAccessType.Single, [jda]);
+    const inSmt = await mkMember('Kasir V2', tenant, role.KASIR, BranchAccessType.Single, [smt]);
+    const multi = await mkMember('Admin V2', tenant, role.ADMIN, BranchAccessType.Multiple, [
+      jda,
+      smt,
+    ]);
+    const mine = [admin, inJda, inSmt, multi, owner];
+    for (const id of mine) {
+      await mkSession(id);
+      await q(
+        `insert into login_history (user_id, tenant_id, login_result) values ($1, $2, 'success')`,
+        [id, tenant],
+      );
+    }
+    const users = app.get(UserAdminService);
+    const sessions = app.get(AdminSessionService);
+    const history = app.get(LoginHistoryService);
+    const emptyQuery = { page: 1, limit: 100 } as any;
+    const seen = async (a: ActorScope) => ({
+      users: (await users.list(a)).map((c) => c.user.id).filter((id) => mine.includes(id)),
+      sessions: (await sessions.list(emptyQuery, 'x', a)).items.map((s) => s.userId),
+      logins: (await history.search(emptyQuery, a)).items.map((l) => l.userId),
+    });
+    const onlyMine = (ids: Array<string | null>) =>
+      [...new Set(ids)].filter((id): id is string => !!id && mine.includes(id)).sort();
+
+    const adminA = await actor(admin);
+    const view = await seen(adminA);
+    expect(onlyMine(view.users)).toEqual([admin, inJda].sort());
+    expect(onlyMine(view.sessions)).toEqual([admin, inJda].sort());
+    expect(onlyMine(view.logins)).toEqual([admin, inJda].sort());
+    const page = await sessions.list({ page: 1, limit: 1 } as any, 'x', adminA);
+    expect(page.meta.total).toBeGreaterThanOrEqual(2); // total counts only visible sessions
+    expect(page.items).toHaveLength(1);
+    await expect(users.detail(inJda, adminA)).resolves.toBeDefined();
+    await expect(users.detail(admin, adminA)).resolves.toBeDefined(); // self
+    await expect(users.detail(inSmt, adminA)).rejects.toMatchObject({ status: 404 });
+    await expect(users.detail(owner, adminA)).rejects.toMatchObject({ status: 404 });
+    await expect(access.getAccess(owner, adminA)).rejects.toMatchObject({ status: 404 });
+    await expect(access.getAccess(inJda, adminA)).resolves.toBeDefined();
+
+    const multiView = await seen(await actor(multi));
+    expect(onlyMine(multiView.users)).toEqual([admin, inJda, inSmt, multi].sort());
+    expect(onlyMine(multiView.sessions)).toEqual([admin, inJda, inSmt, multi].sort());
+
+    const ownerView = await seen(await actor(owner));
+    expect(onlyMine(ownerView.users)).toEqual([...mine].sort());
+    expect(onlyMine(ownerView.sessions)).toEqual([...mine].sort());
+    expect(onlyMine(ownerView.logins)).toEqual([...mine].sort());
   });
 });
