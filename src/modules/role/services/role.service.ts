@@ -61,7 +61,14 @@ export class RoleService {
 
   async findDetail(id: string, actor: ActorScope): Promise<RoleDetail> {
     const role = await this.findInScopeOrThrow(id, actor);
-    return { role, permissions: await this.roleRepository.findPermissionsOfRole(role.id) };
+    return { role, permissions: await this.roleRepository.findVisiblePermissionsOfRole(role.id) };
+  }
+
+  /** For authorization checks: every ACTIVE grant, hidden-from-matrix ones included (they still reach the JWT). */
+  async findDetailForGrant(id: string, actor: ActorScope): Promise<RoleDetail> {
+    const role = await this.findInScopeOrThrow(id, actor);
+    const permissions = await this.roleRepository.findPermissionsOfRole(role.id);
+    return { role, permissions: permissions.filter((p) => p.isActive) };
   }
 
   async create(dto: RoleWriteDto, actor: ActorScope, tenantId?: string): Promise<RoleDetail> {
@@ -189,7 +196,7 @@ export class RoleService {
     const current = await this.roleRepository.findPermissionsOfRole(role.id, manager);
     this.policy.assertCanGrant(
       actor,
-      current.map((p) => p.code),
+      current.filter((p) => p.isActive).map((p) => p.code), // a retired permission grants nothing
     );
     return { role, current };
   }

@@ -229,7 +229,7 @@ export class UserAccessService {
     tenantId: string,
     actor: ActorScope,
   ): Promise<RoleDetail> {
-    const detail = await this.roleService.findDetail(roleId, actor);
+    const detail = await this.roleService.findDetailForGrant(roleId, actor);
     if (detail.role.tenantId !== tenantId) {
       throw new NotFoundException(`Role ${roleId} not found`);
     }

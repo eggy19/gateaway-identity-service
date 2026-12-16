@@ -140,7 +140,9 @@ describe('RoleService (tenant roles, BR-RL-01..08)', () => {
   });
 
   it('locks the tenant before re-reading the role, and applies BR-RL-08 to its current permissions', async () => {
-    roleRepository.findPermissionsOfRole.mockResolvedValue([{ code: 'identity.role.delete' }]);
+    roleRepository.findPermissionsOfRole.mockResolvedValue([
+      { code: 'identity.role.delete', isActive: true },
+    ]);
     await service.setStatus('rA', { status: RoleStatus.Inactive }, admin);
 
     expect(policy.assertCanGrant).toHaveBeenCalledWith(admin, ['identity.role.delete']);
@@ -149,7 +151,9 @@ describe('RoleService (tenant roles, BR-RL-01..08)', () => {
   });
 
   it('a weaker manager cannot disable or empty a stronger role (403)', async () => {
-    roleRepository.findPermissionsOfRole.mockResolvedValue([{ code: 'identity.role.delete' }]);
+    roleRepository.findPermissionsOfRole.mockResolvedValue([
+      { code: 'identity.role.delete', isActive: true },
+    ]);
     policy.assertCanGrant.mockImplementation((_a: unknown, codes: string[]) => {
       if (codes.includes('identity.role.delete')) throw new ForbiddenException();
     });

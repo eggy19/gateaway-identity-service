@@ -195,12 +195,16 @@ describe('AccessPolicyService (BR-RL-03, BR-RL-06..08)', () => {
   });
 
   it('assertCanManageUser: platform targets and stronger roles are off limits', async () => {
-    roleRepository.findPermissionsOfRole.mockResolvedValue([{ code: 'identity.role.delete' }]);
+    roleRepository.findPermissionsOfRole.mockResolvedValue([
+      { code: 'identity.role.delete', isActive: true },
+    ]);
     await expect(policy.assertCanManageUser(admin, 'target', 'tA')).rejects.toBeInstanceOf(
       ForbiddenException,
     );
 
-    roleRepository.findPermissionsOfRole.mockResolvedValue([{ code: 'billing.sale.create' }]);
+    roleRepository.findPermissionsOfRole.mockResolvedValue([
+      { code: 'billing.sale.create', isActive: true },
+    ]);
     await expect(policy.assertCanManageUser(admin, 'target', 'tA')).resolves.toBeUndefined();
 
     userRoleRepository.holdsPlatformRole.mockResolvedValue(true);

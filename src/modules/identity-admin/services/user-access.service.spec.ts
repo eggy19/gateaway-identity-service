@@ -69,7 +69,7 @@ describe('UserAccessService (BR-BR-03..05, BR-RL-06..08)', () => {
         save: jest.fn(),
       },
       roleService: {
-        findDetail: jest.fn().mockResolvedValue({
+        findDetailForGrant: jest.fn().mockResolvedValue({
           role: { id: 'r-kasir', tenantId: 'tA', status: RoleStatus.Active },
           permissions: [{ code: 'billing.sale.create' }],
         }),
@@ -189,7 +189,7 @@ describe('UserAccessService (BR-BR-03..05, BR-RL-06..08)', () => {
   });
 
   it('an inactive role cannot be granted (422)', async () => {
-    deps.roleService.findDetail.mockResolvedValue({
+    deps.roleService.findDetailForGrant.mockResolvedValue({
       role: { id: 'r-kasir', tenantId: 'tA', status: RoleStatus.Inactive },
       permissions: [],
     });
@@ -232,7 +232,9 @@ describe('UserAccessService (BR-BR-03..05, BR-RL-06..08)', () => {
   it('checks role, scope and target only after taking the tenant lock', async () => {
     await service.updateAccess('target', access(BranchAccessType.Single, ['smt']), allAdmin);
     const lockedAt = deps.policy.lockTenant.mock.invocationCallOrder[0];
-    expect(deps.roleService.findDetail.mock.invocationCallOrder[0]).toBeGreaterThan(lockedAt);
+    expect(deps.roleService.findDetailForGrant.mock.invocationCallOrder[0]).toBeGreaterThan(
+      lockedAt,
+    );
     expect(deps.policy.assertCanManageUser.mock.invocationCallOrder[0]).toBeGreaterThan(lockedAt);
     expect(deps.branchService.findByIdsWithDeleted.mock.invocationCallOrder[0]).toBeGreaterThan(
       lockedAt,

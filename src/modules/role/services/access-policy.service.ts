@@ -80,7 +80,7 @@ export class AccessPolicyService {
       const permissions = await this.roleRepository.findPermissionsOfRole(current.roleId);
       this.assertCanGrant(
         actor,
-        permissions.map((p) => p.code),
+        permissions.filter((p) => p.isActive).map((p) => p.code), // a retired permission grants nothing
       );
     }
   }

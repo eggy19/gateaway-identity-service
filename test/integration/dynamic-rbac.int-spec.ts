@@ -365,6 +365,50 @@ describe('Dynamic RBAC - real app + PostgreSQL', () => {
     expect(kept).toHaveLength(1);
   });
 
+  it('AC-RL-03b: a template-copied role holding a retired permission can be saved from its own detail', async () => {
+    const ownerActor = await actor(owner);
+    const [retired] = await q(`select id from permission where code = 'identity.user_role.revoke'`);
+    const [audit] = await q(`select id from permission where code = 'identity.audit_log.read'`);
+    const [extra] = await q(`select id from permission where code = 'inventory.stock.read'`);
+    await q(
+      `insert into role_permission (role_id, permission_id) select $1, p from unnest($2::uuid[]) p
+       where not exists (select 1 from role_permission x where x.role_id = $1 and x.permission_id = p and x.deleted_at is null)`,
+      [role.ADMIN, [retired.id, audit.id]],
+    );
+
+    const detail = await roles.findDetail(role.ADMIN, ownerActor);
+    const ids = detail.permissions.map((p) => p.id);
+    expect(ids).not.toContain(retired.id); // hidden: inactive
+    expect(ids).not.toContain(audit.id); // hidden: its menu (Log Audit) is inactive
+
+    await roles.update(
+      role.ADMIN,
+      { name: detail.role.name, permissionIds: [...new Set([...ids, extra.id])] },
+      ownerActor,
+    );
+    const kept = await q(
+      `select 1 from role_permission where role_id = $1 and permission_id = any($2::uuid[]) and deleted_at is null`,
+      [role.ADMIN, [retired.id, audit.id]],
+    );
+    expect(kept).toHaveLength(2); // preserved server-side
+  });
+
+  it('BR-RL-08: assigning a role whose hidden (inactive-menu) grant the actor lacks is 403', async () => {
+    const ownerActor = await actor(owner);
+    const weak = {
+      ...ownerActor,
+      permissions: ownerActor.permissions.filter((p) => p !== 'identity.audit_log.read'),
+    };
+    // role.ADMIN holds identity.audit_log.read (template), hidden from GET /roles/:id by its menu.
+    await expect(
+      access.updateAccess(
+        kasir,
+        { roleId: role.ADMIN, branchAccessType: BranchAccessType.Single, branchIds: [smt] },
+        weak,
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+  });
+
   it('AC-RL-06: removing the last access manager is refused (409) and nothing changes', async () => {
     const ciso = await actor(PLATFORM_USER);
     await expect(

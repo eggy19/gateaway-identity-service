@@ -89,6 +89,22 @@ export class RoleRepository {
       .getMany();
   }
 
+  /**
+   * What a client may read back and send again (GET /roles/:id): the granted permissions minus those
+   * hidden from the matrix. Echoing a hidden one (e.g. a retired `user_role.revoke`) would 422 on PUT.
+   */
+  async findVisiblePermissionsOfRole(roleId: string): Promise<PermissionEntity[]> {
+    const granted = await this.findPermissionsOfRole(roleId);
+    if (granted.length === 0) return granted;
+    const hidden = new Set(
+      await this.hiddenPermissionIds(
+        granted.map((p) => p.id),
+        this.roles.manager,
+      ),
+    );
+    return granted.filter((p) => !hidden.has(p.id));
+  }
+
   /** Permission ids per role, for list screens. */
   async findPermissionIdsByRole(roleIds: string[]): Promise<Map<string, string[]>> {
     const result = new Map<string, string[]>();
@@ -116,7 +132,13 @@ export class RoleRepository {
   ): Promise<void> {
     const repo = manager.getRepository(RolePermissionEntity);
     const current = await repo.find({ where: { roleId } });
-    const hidden = current.length === 0 ? [] : await this.hiddenPermissionIds(current, manager);
+    const hidden =
+      current.length === 0
+        ? []
+        : await this.hiddenPermissionIds(
+            current.map((row) => row.permissionId),
+            manager,
+          );
     const wanted = new Set([...permissionIds, ...hidden]);
     const removed = current.filter((row) => !wanted.has(row.permissionId)).map((row) => row.id);
     if (removed.length > 0) {
@@ -174,13 +196,13 @@ export class RoleRepository {
 
   /** Granted permissions a client cannot see in the matrix: inactive, or under an inactive menu chain. */
   private async hiddenPermissionIds(
-    rows: RolePermissionEntity[],
+    permissionIds: string[],
     manager: EntityManager,
   ): Promise<string[]> {
     const [permissions, menus] = await Promise.all([
       manager.getRepository(PermissionEntity).find({
         select: { id: true, isActive: true, menuId: true },
-        where: { id: In(rows.map((row) => row.permissionId)) },
+        where: { id: In(permissionIds) },
       }),
       manager
         .getRepository(PlatformMenuEntity)
