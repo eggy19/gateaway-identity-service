@@ -85,7 +85,7 @@ export class GatewayService {
       throw new NotFoundException(`Unknown downstream service: ${service}`);
     }
 
-    const { services } = this.config.getOrThrow<GatewayConfig>('gateway');
+    const { services, branchIdsClaimAudiences } = this.config.getOrThrow<GatewayConfig>('gateway');
     const targetBase = services[service];
     if (!targetBase) {
       throw new ServiceUnavailableException(`Downstream service '${service}' is not configured`);
@@ -117,6 +117,10 @@ export class GatewayService {
         tenantId,
         branchId,
         roles: jwtRoles(active),
+        // BR-JB-01/02: same resolver result (code order), only for audiences enabled in env.
+        ...(branchIdsClaimAudiences?.includes(route.audience)
+          ? { branchIds: active.effectiveBranches.map((b) => b.id) }
+          : {}),
         permissions: jwtPermissions(active, service),
         sessionId: session.id,
         requestId: req.requestId ?? '',

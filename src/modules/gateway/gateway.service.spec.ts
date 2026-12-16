@@ -45,6 +45,7 @@ function setup(
     data: { secret: 'BODY-DATA' },
   },
   ctx: ActiveContext = activeCtx(),
+  branchIdsClaimAudiences?: string[],
 ) {
   const request = jest.fn<Promise<unknown>, [{ url: string; headers: Record<string, string> }]>();
   if (response instanceof Error) request.mockRejectedValue(response);
@@ -56,7 +57,7 @@ function setup(
   );
   services.inventory = 'http://inv:3001';
   const config = {
-    getOrThrow: () => ({ services }),
+    getOrThrow: () => ({ services, branchIdsClaimAudiences }),
   };
   const service = new GatewayService(
     { axiosRef: { request } } as never,
@@ -335,6 +336,71 @@ describe('GatewayService', () => {
       ).rejects.toMatchObject({ status: 503 });
       expect(sign).not.toHaveBeenCalled();
       expect(request).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('GW-V2 claim branchIds (BR-JB-01..07, AC-JB-01..06)', () => {
+    type Sent = Record<string, unknown>;
+    const sentClaims = (sign: jest.Mock): Sent => (sign.mock.calls as Array<[Sent, string]>)[0][0];
+    const refs = (codes: string[]) => codes.map((c) => ({ id: `id-${c}`, code: c, name: c }));
+    const billing = ['billing-service'];
+
+    it.each([
+      ['SINGLE', ['SMT']],
+      ['MULTIPLE', ['JDA', 'SMT']],
+      ['ALL', ['JDA', 'SMT', 'UJR']],
+    ])('%s: branchIds = effective branches in resolver order (billing)', async (_t, codes) => {
+      const ctx = activeCtx({ effectiveBranches: refs(codes) });
+      const { service, sign } = setup(undefined, ctx, billing);
+      await service.forward(makeReq('/api/v1/billing/x'), user, session, 'billing');
+      expect(sentClaims(sign).branchIds).toEqual(codes.map((c) => `id-${c}`));
+    });
+
+    it('audience not listed (inventory) -> no branchIds claim', async () => {
+      const { service, sign } = setup(undefined, activeCtx(), billing);
+      await service.forward(makeReq('/api/v1/inventory/x'), user, session, 'inventory');
+      expect(sentClaims(sign)).not.toHaveProperty('branchIds');
+    });
+
+    it.each([[undefined], [[]], [['foo-service']]])(
+      'AC-JB-06: env %j -> billing gets no branchIds, no error',
+      async (env) => {
+        const { service, sign } = setup(undefined, activeCtx(), env as string[] | undefined);
+        await service.forward(makeReq('/api/v1/billing/x'), user, session, 'billing');
+        expect(sentClaims(sign)).not.toHaveProperty('branchIds');
+      },
+    );
+
+    it('other claims are identical with and without the claim', async () => {
+      const a = setup(undefined, activeCtx(), billing);
+      const b = setup(undefined, activeCtx());
+      await a.service.forward(makeReq('/api/v1/billing/x'), user, session, 'billing');
+      await b.service.forward(makeReq('/api/v1/billing/x'), user, session, 'billing');
+      const { branchIds: _omit, ...withClaim } = sentClaims(a.sign);
+      expect(withClaim).toEqual(sentClaims(b.sign));
+    });
+
+    it('AC-JB-05: 100 branches + 150-char multibyte name -> header < 8 KB (approx. JWT size)', async () => {
+      const codes = Array.from({ length: 100 }, (_, i) => `C${String(i).padStart(3, '0')}`);
+      const uuid = (c: string) => `${c}`.padEnd(8, '0') + '-0000-4000-8000-000000000000';
+      const ctx = activeCtx({
+        effectiveBranches: codes.map((c) => ({ id: uuid(c), code: c, name: c })),
+      });
+      const longName = { id: 'user-1', name: 'é€'.repeat(75) } as never;
+      const { service, sign } = setup(undefined, ctx, billing);
+      await service.forward(makeReq('/api/v1/billing/x'), longName, session, 'billing');
+      const payload = {
+        ...sentClaims(sign),
+        sub: '00000000-0000-4000-8000-000000000000',
+        iss: 'gateway-identity-service',
+        aud: 'billing-service',
+        iat: 1800000000,
+        exp: 1800000300,
+      };
+      const header = Buffer.from('{"alg":"EdDSA","kid":"gateway-key-v1"}').toString('base64url');
+      const size =
+        header.length + Buffer.from(JSON.stringify(payload)).toString('base64url').length + 90;
+      expect(size).toBeLessThan(8 * 1024);
     });
   });
 

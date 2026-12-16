@@ -3,6 +3,7 @@
 Version: 1.0
 Status: Draft
 Audience: Developer Inventory / Billing / Clinical / Notification Service
+Riwayat: 2026-12-16 — §3.2 claim `branchIds` (amandemen claim `branchIds`, disetujui User 2026-12-16; sumber `dokumentasi/portal/amandemen-claim-branchIds.md`)
 
 ---
 
@@ -92,6 +93,7 @@ Path bersegmen `internal` dari client ditolak Gateway (404) dan tidak pernah dit
 | `sub` | UUID | ID user (referensi ke tabel `user` di Identity Service) |
 | `tenantId` | UUID | Tenant aktif user |
 | `branchId` | UUID | Cabang aktif **session** user (Dynamic RBAC: dipilih user atau otomatis bila hanya satu cabang). Selalu terisi; Gateway tidak meneruskan request tanpa cabang aktif (409 di Gateway) |
+| `branchIds` | UUID[] (opsional) | **Hanya audience yang diaktifkan di env Gateway** (dev/VM: `billing-service`). Cabang efektif user, urut kode cabang (perlakukan sebagai himpunan), selalu memuat `branchId`. Hanya untuk membaca/melaporkan lintas cabang; menulis tetap ke `branchId`. Tidak ada / bukan array UUID / tidak memuat `branchId` → abaikan dan pakai `[branchId]` + log `warn` tanpa isi. Jangan di-log |
 | `name` | string | Nama tampilan user, maks. 150 karakter. **Data pribadi: jangan di-log** (termasuk log error verifikasi dan log debug payload), jangan masuk `audit_log`; boleh disimpan hanya sebagai snapshot data bisnis (mis. `cashier_name`). Bila tidak ada (JWT dari Gateway lama), anggap `null`, bukan error |
 | `roles` | string[] | Kode role tenant user (satu role per tenant, bisa role custom tenant mis. `GUDANG`), tanpa role `PLATFORM`. Hanya untuk tampilan/log/audit. Bila tidak ada, anggap `[]` |
 | `permissions` | string[] | Permission efektif **hanya berprefix service ini** (mis. `inventory.`), terurut, tanpa duplikat. Keputusan akses (default-deny) berdasarkan claim ini, bukan nama role. Bila tidak ada, anggap `[]` |

@@ -3,7 +3,8 @@
 Version: 1.0  
 Service: Gateway + Identity Service  
 Status: Draft  
-Scope: Internal Microservice Communication (Gateway → Downstream Services)
+Scope: Internal Microservice Communication (Gateway → Downstream Services)  
+Riwayat: 2026-12-16 — §3.2, §3.3, §4.2 claim `branchIds` (amandemen claim `branchIds`, disetujui User 2026-12-16; sumber `dokumentasi/portal/amandemen-claim-branchIds.md`)
 
 ---
 
@@ -77,7 +78,8 @@ Satu-satunya pengecekan permission di Gateway adalah untuk endpoint **miliknya s
 (`tenants`, `branches`, `users`, `admin/sessions`, `admin/login-history`) memakai permission
 `identity.*` (default-deny, G1/BR-D1C-01): tanpa permission 403, data di luar tenant aktor 404.
 Route proxy `/api/v1/<service>/*`, `/auth/*` milik sendiri, `/sessions` milik sendiri, dan `/health`
-tidak dicek di sini. Detail: `4-endpoint-spec.md` bagian Authorization Rules. Kontrak JWT ke downstream tidak berubah.
+tidak dicek di sini. Detail: `4-endpoint-spec.md` bagian Authorization Rules. Kontrak JWT ke downstream tidak berubah, kecuali claim aditif `branchIds` untuk audience di
+`BRANCH_IDS_CLAIM_AUDIENCES` (lihat §4.2).
 
 Roles dan permission dihitung oleh **satu resolver konteks aktif** (`ActiveContextService`,
 `src/modules/role/services/active-context.service.ts`) yang juga dipakai `/auth/me` dan
@@ -100,6 +102,7 @@ Gateway menambahkan context berikut:
 * user_id
 * tenant_id
 * branch_id
+* branchIds (opsional, hanya audience di `BRANCH_IDS_CLAIM_AUDIENCES`, §4.2)
 * roles
 * permissions
 * session_id
@@ -160,6 +163,10 @@ Aturan claim (T-16b, spec prasyarat-kasir BR-D1B-05):
 * `branchId`: cabang aktif **session** (dipilih lewat `PUT /auth/active-branch`, atau otomatis bila user hanya
   punya satu cabang efektif). Selalu terisi di JWT; Gateway tidak pernah meneruskan request tanpa cabang aktif.
   Bentuk dan nama claim tidak berubah oleh Dynamic RBAC — downstream tidak perlu diubah.
+* `branchIds` (**hanya audience di env `BRANCH_IDS_CLAIM_AUDIENCES`**, dev/VM: `billing-service`): array UUID cabang
+  efektif user (BR-BR-02), dari resolver yang sama dengan `GET /auth/branches` dalam request yang sama; urut kode cabang,
+  tanpa duplikat, selalu memuat `branchId`. Hanya untuk membaca/melaporkan lintas cabang; menulis data tetap ke `branchId`.
+  Tidak di-log. Rollback: hapus audience dari env + restart Gateway (tanpa ubah kode/migration).
 * `roles`: kode role tenant user (Dynamic RBAC: satu role per user per tenant, berlaku di semua cabang
   efektifnya; bisa role custom tenant seperti `GUDANG`), **kecuali** role `PLATFORM`
   (mis. `SUPER_ADMIN`). Hanya untuk tampilan/log/audit, bukan untuk keputusan akses.
@@ -175,11 +182,12 @@ Aturan claim (T-16b, spec prasyarat-kasir BR-D1B-05):
 * Permission yang dinonaktifkan CISO (`permission.is_active = false`) tidak pernah masuk JWT.
 * User tanpa role di cabang aktif tetap diproxy dengan `roles: []`, `permissions: []`;
   downstream yang menolak (403) (BR-D1B-07).
-* Ketiga claim bersifat aditif. JWT dari Gateway lama (tanpa `name`/`roles`/`permissions`)
+* Claim `name`/`roles`/`permissions`/`branchIds` bersifat aditif. JWT dari Gateway lama (tanpa claim itu)
   harus tetap diterima downstream: perlakukan `name` sebagai `null`, `roles` dan
-  `permissions` sebagai `[]`.
+  `permissions` sebagai `[]`, dan `branchIds` sebagai `[branchId]`.
 * Ukuran: payload OWNER + `name` 150 karakter multi-byte tetap jauh di bawah 4 KB
   (header `X-User-Context` akun seed OWNER dengan 29 permission inventory: sekitar 1,8 KB).
+  Audience dengan claim `branchIds`: ±52 byte per cabang; batas < 8 KB untuk 100 cabang (AC-D1B-07).
 
 ---
 

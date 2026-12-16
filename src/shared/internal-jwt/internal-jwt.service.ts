@@ -12,6 +12,8 @@ export interface InternalJwtPayload {
   tenantId: string;
   branchId: string;
   roles: string[];
+  /** Effective branch ids; only set for audiences in BRANCH_IDS_CLAIM_AUDIENCES (BR-JB-01). Never log. */
+  branchIds?: string[];
   /** Already filtered to the target service prefix by the caller (BR-D1B-05/12). */
   permissions: string[];
   sessionId: string;
@@ -50,6 +52,7 @@ export class InternalJwtService implements OnModuleInit {
       tenantId: payload.tenantId,
       branchId: payload.branchId,
       roles: payload.roles,
+      ...(payload.branchIds ? { branchIds: payload.branchIds } : {}),
       permissions: payload.permissions,
       sessionId: payload.sessionId,
       requestId: payload.requestId,

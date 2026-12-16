@@ -102,6 +102,10 @@ export class EnvironmentVariables {
 
   @IsString()
   @IsOptional()
+  readonly BRANCH_IDS_CLAIM_AUDIENCES?: string;
+
+  @IsString()
+  @IsOptional()
   readonly INVENTORY_SERVICE_URL?: string;
 
   @IsString()

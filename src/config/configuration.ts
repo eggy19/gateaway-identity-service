@@ -3,6 +3,8 @@ import { registerAs } from '@nestjs/config';
 export interface GatewayConfig {
   readonly privateKeyPath: string;
   readonly jwtTtlSeconds: number;
+  /** Audiences that receive the additive `branchIds` claim (BR-JB-01); empty = disabled. */
+  readonly branchIdsClaimAudiences: string[];
   readonly services: Readonly<Record<string, string | undefined>>;
 }
 
@@ -88,6 +90,7 @@ export const gatewayConfig = registerAs(
   (): GatewayConfig => ({
     privateKeyPath: process.env.GATEWAY_PRIVATE_KEY_PATH ?? './certs/private.pem',
     jwtTtlSeconds: toInt(process.env.INTERNAL_JWT_TTL_SECONDS, 300),
+    branchIdsClaimAudiences: toList(process.env.BRANCH_IDS_CLAIM_AUDIENCES, []),
     services: {
       inventory: process.env.INVENTORY_SERVICE_URL,
       billing: process.env.BILLING_SERVICE_URL,
