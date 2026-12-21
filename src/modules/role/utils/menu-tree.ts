@@ -95,9 +95,24 @@ export function subtreeHeight(menuId: string, menus: PlatformMenuEntity[]): numb
 }
 
 /**
- * Menus a user sees (spec §8.1.6): active menus of the allowed audiences; a page shows when it
- * has no permission at all (visibility left to the FE route guard, Lampiran A) or the user holds
- * at least one of them; a group shows when at least one child shows.
+ * Menu code -> permissions that gate it, mirroring the FE route guards (Lampiran A, M-05).
+ * Used for pages that own no permission (a permission belongs to one menu) and for Layar POS,
+ * which needs `billing.sale.create` only (`inventory.pos_item.read` is also held by APOTEKER).
+ * shortcut: hardcoded per menu code, drop it once M-05 splits master data / stock permissions per menu.
+ */
+const MENU_GUARD: Readonly<Record<string, readonly string[]>> = {
+  cashier_pos: ['billing.sale.create'],
+  unit: ['inventory.master_data.read'],
+  item_type: ['inventory.master_data.read'],
+  drug_group: ['inventory.master_data.read'],
+  batch: ['inventory.stock.read'],
+  stock_movement: ['inventory.stock.read'],
+};
+
+/**
+ * Menus a user sees (spec §8.1.6): active menus of the allowed audiences; a page shows when the
+ * user holds at least one of its permissions (`MENU_GUARD` first, else its own); a page with no
+ * permission at all is hidden; a group shows when at least one child shows.
  */
 export function visibleMenus(
   tree: MenuNode[],
@@ -108,9 +123,8 @@ export function visibleMenus(
   for (const node of tree) {
     if (!node.isActive || !audiences.has(node.audience)) continue;
     const children = visibleMenus(node.children, held, audiences);
-    const visible = node.routePath
-      ? node.permissions.length === 0 || node.permissions.some((p) => held.has(p.code))
-      : children.length > 0;
+    const guard = MENU_GUARD[node.code] ?? node.permissions.map((p) => p.code);
+    const visible = node.routePath ? guard.some((code) => held.has(code)) : children.length > 0;
     if (visible) {
       result.push({
         code: node.code,

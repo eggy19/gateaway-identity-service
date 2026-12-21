@@ -41,29 +41,50 @@ describe('menu-tree (Dynamic RBAC §8.1.6, BR-MN-01/05)', () => {
     expect(subtreeHeight('item', menus)).toBe(1);
   });
 
-  it('shows pages whose permission is held, groups with a visible child, and permission-less pages', () => {
+  it('shows pages whose permission is held and groups with a visible child', () => {
     const tree = buildMenuTree(menus, permissions);
     const visible = visibleMenus(tree, new Set(['inventory.item.read']), tenantOnly);
 
     expect(visible).toHaveLength(1);
     const master = visible[0].children;
     expect(master.map((m) => m.code)).toEqual(['master']);
-    expect(master[0].children.map((m) => m.code)).toEqual(['item', 'unit']);
+    expect(master[0].children.map((m) => m.code)).toEqual(['item']);
   });
 
-  it('hides a group without visible children and other audiences', () => {
+  it('shows permission-less pages only through MENU_GUARD (unit <- master_data.read)', () => {
     const tree = buildMenuTree(menus, permissions);
-    expect(
-      visibleMenus(tree, new Set(['identity.tenant.create']), tenantOnly).map((m) => m.code),
-    ).toEqual([
-      'inventory', // only through the permission-less "unit" page
-    ]);
+    const visible = visibleMenus(tree, new Set(['inventory.master_data.read']), tenantOnly);
+    expect(visible[0].children[0].children.map((m) => m.code)).toEqual(['unit']);
+  });
+
+  it('hides a permission-less page and its groups from users without rights (no leak)', () => {
+    const tree = buildMenuTree(menus, permissions);
+    expect(visibleMenus(tree, new Set(), tenantOnly)).toEqual([]);
+    expect(visibleMenus(tree, new Set(['identity.tenant.create']), tenantOnly)).toEqual([]);
+  });
+
+  it('hides other audiences', () => {
+    const tree = buildMenuTree(menus, permissions);
     const platform = visibleMenus(
       tree,
       new Set(['identity.tenant.create']),
       new Set([MenuAudience.Tenant, MenuAudience.Platform]),
     );
-    expect(platform.map((m) => m.code)).toEqual(['inventory', 'platform']);
+    expect(platform.map((m) => m.code)).toEqual(['platform']);
+  });
+
+  it('Layar POS needs billing.sale.create, inventory.pos_item.read alone is not enough', () => {
+    const pos = [
+      menu('cashier', null),
+      menu('cashier_pos', 'cashier', { routePath: '/cashier/pos' }),
+    ];
+    const perms = [
+      perm('billing.sale.create', 'cashier_pos'),
+      perm('inventory.pos_item.read', 'cashier_pos'),
+    ];
+    const tree = buildMenuTree(pos, perms);
+    expect(visibleMenus(tree, new Set(['inventory.pos_item.read']), tenantOnly)).toEqual([]);
+    expect(visibleMenus(tree, new Set(['billing.sale.create']), tenantOnly)).toHaveLength(1);
   });
 
   it('an inactive menu hides its whole subtree', () => {
